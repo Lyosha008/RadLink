@@ -10,6 +10,10 @@ public class WeatherTracker {
 
     private static boolean wasRaining = false;
 
+    public static void reset() {
+        wasRaining = false;
+    }
+
     @SubscribeEvent
     public static void onWorldTick(TickEvent.LevelTickEvent event) {
         if (event.phase == TickEvent.Phase.END && event.level instanceof ServerLevel level) {

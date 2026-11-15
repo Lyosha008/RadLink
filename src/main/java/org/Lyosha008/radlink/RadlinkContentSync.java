@@ -14,6 +14,9 @@ import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.network.config.ConfigurationTaskContext;
 import net.minecraftforge.server.ServerLifecycleHooks;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -37,6 +40,7 @@ import java.util.concurrent.ConcurrentMap;
 
 @Mod.EventBusSubscriber(modid = Radlink.MOD_ID, bus = Mod.EventBusSubscriber.Bus.FORGE)
 public final class RadlinkContentSync {
+    private static final Logger LOGGER = LogManager.getLogger();
     private static final ConfigurationTask.Type TASK_TYPE = new ConfigurationTask.Type("radlink:content_sync");
     private static final Set<String> ROOT_CONTENT_FILES = Set.of(
         "armor_item.json",
@@ -44,6 +48,7 @@ public final class RadlinkContentSync {
         "effects.json",
         "global.json",
         "items.json",
+        "mobs.json",
         "menu_background.json",
         "pack.mcmeta"
     );
@@ -68,12 +73,19 @@ public final class RadlinkContentSync {
 
         Path worldRoot = server.getWorldPath(LevelResource.ROOT).resolve("radlink");
         try {
+            LOGGER.info("[RadLink] Server content scan started: {}.", worldRoot.toAbsolutePath());
             ContentSnapshot snapshot = scanContent(worldRoot);
             if (!snapshot.files.isEmpty()) {
+                LOGGER.info("[RadLink] Server content scan complete: {} files, {} bytes, hash={}.",
+                    snapshot.files.size(), snapshot.totalSize, snapshot.contentHash);
+                snapshot.files.forEach(file -> LOGGER.info("[RadLink] Server pack file: {} ({} bytes).",
+                    file.entry.path(), file.entry.size()));
                 event.addTask(new ContentSyncTask(worldRoot, snapshot));
+            } else {
+                LOGGER.warn("[RadLink] Server content scan found no syncable files; client will receive no custom resources.");
             }
         } catch (IOException e) {
-            System.err.println("[RadLink] Не удалось подготовить контент для синхронизации: " + e.getMessage());
+            LOGGER.error("[RadLink] Failed to prepare server content for synchronization.", e);
             event.addTask(new FailedContentTask(connection));
         }
     }
@@ -106,12 +118,14 @@ public final class RadlinkContentSync {
     static void handleOffer(RadlinkNetwork.ContentOffer offer, net.minecraftforge.event.network.CustomPayloadEvent.Context context) {
         Connection connection = context.getConnection();
         if (!isValidManifest(offer)) {
+            LOGGER.error("[RadLink] Client rejected invalid content manifest from server.");
             disconnect(connection, "RadLink: получен повреждённый манифест контента.");
             return;
         }
 
         String serverAddress = StartupContentPack.getConfiguredServerAddress();
         if (serverAddress.isBlank()) {
+            LOGGER.error("[RadLink] Content offer received, but serverOrWorldName is blank.");
             disconnect(connection,
                 "RadLink: укажи адрес сервера в config/radlink-client.toml (serverOrWorldName), перезапусти игру и подключись снова.");
             return;
@@ -120,25 +134,34 @@ public final class RadlinkContentSync {
         ServerData currentServer = Minecraft.getInstance().getCurrentServer();
         if (currentServer != null
             && !StartupContentPack.addressesMatch(serverAddress, currentServer.ip)) {
+            LOGGER.error("[RadLink] Content offer address mismatch: configured='{}', connected='{}'.",
+                serverAddress, currentServer.ip);
             disconnect(connection,
                 "RadLink: serverOrWorldName должен совпадать с адресом выбранного сервера (порт можно не указывать). Исправь конфиг и подключись снова.");
             return;
         }
 
         if (offer.contentHash().equals(StartupContentPack.getManifestHash())) {
+            LOGGER.info("[RadLink] Server content is already cached and verified (hash={}); skipping transfer.",
+                offer.contentHash());
             RadlinkNetwork.send(new RadlinkNetwork.ContentResult(offer.transferId(), false, ""), connection);
             return;
         }
 
         try {
+            LOGGER.info("[RadLink] Client accepted content offer: {} files, {} bytes, hash={}, transfer={}.",
+                offer.files().size(), offer.totalSize(), offer.contentHash(), offer.transferId());
+            offer.files().forEach(file -> LOGGER.info("[RadLink] Offered server file: {} ({} bytes).",
+                file.path(), file.size()));
             ClientTransfer transfer = new ClientTransfer(serverAddress, offer);
             ClientTransfer previous = CLIENT_TRANSFERS.put(connection, transfer);
             if (previous != null) {
                 previous.discard();
             }
             RadlinkNetwork.send(new RadlinkNetwork.ContentRequest(offer.transferId()), connection);
+            LOGGER.info("[RadLink] Client staging directory prepared; requested server content.");
         } catch (IOException e) {
-            System.err.println("[RadLink] Не удалось создать временное хранилище контента: " + e.getMessage());
+            LOGGER.error("[RadLink] Failed to create client staging directory.", e);
             RadlinkNetwork.send(
                 new RadlinkNetwork.ContentResult(offer.transferId(), false, "Не удалось подготовить место для загрузки."),
                 connection
@@ -157,7 +180,8 @@ public final class RadlinkContentSync {
         try {
             transfer.accept(chunk);
         } catch (IOException | RuntimeException e) {
-            System.err.println("[RadLink] Ошибка получения контента: " + e.getMessage());
+            LOGGER.error("[RadLink] Failed while receiving server content chunk (fileIndex={}, offset={}).",
+                chunk.fileIndex(), chunk.offset(), e);
             failClientTransfer(connection, transfer, "Не удалось сохранить контент сервера.");
         }
     }
@@ -174,8 +198,9 @@ public final class RadlinkContentSync {
             transfer.finish();
             CLIENT_TRANSFERS.remove(connection, transfer);
             RadlinkNetwork.send(new RadlinkNetwork.ContentResult(complete.transferId(), true, ""), connection);
+            LOGGER.info("[RadLink] Client verified and saved server content; a full Minecraft restart is required before custom registries and models load.");
         } catch (IOException | RuntimeException e) {
-            System.err.println("[RadLink] Проверка загруженного контента не прошла: " + e.getMessage());
+            LOGGER.error("[RadLink] Client failed to verify or publish downloaded server content.", e);
             failClientTransfer(connection, transfer, "Проверка контента сервера не прошла.");
         }
     }
@@ -202,6 +227,8 @@ public final class RadlinkContentSync {
             return;
         }
         transfer.started = true;
+        LOGGER.info("[RadLink] Server began sending {} content files ({} bytes) to a client.",
+            transfer.snapshot.files.size(), transfer.snapshot.totalSize);
 
         try {
             ContentSnapshot current = scanContent(transfer.worldRoot);
@@ -210,7 +237,7 @@ public final class RadlinkContentSync {
             }
             sendContent(connection, current.withTransferId(transfer.snapshot.transferId));
         } catch (IOException e) {
-            System.err.println("[RadLink] Ошибка передачи контента: " + e.getMessage());
+            LOGGER.error("[RadLink] Server failed while sending content to a client.", e);
             SERVER_TRANSFERS.remove(connection, transfer);
             RadlinkNetwork.send(
                 new RadlinkNetwork.ContentFailure(request.transferId(), "ошибка чтения файлов мира"),
@@ -229,11 +256,14 @@ public final class RadlinkContentSync {
 
         SERVER_TRANSFERS.remove(connection, transfer);
         if (!result.error().isBlank()) {
+            LOGGER.error("[RadLink] Client reported content synchronization failure: {}.", result.error());
             disconnect(connection, "RadLink: синхронизация не завершена (" + result.error() + ").");
         } else if (result.restartRequired()) {
+            LOGGER.info("[RadLink] Client downloaded a different content pack; disconnecting for required restart.");
             disconnect(connection,
                 "RadLink: контент сервера сохранён. Полностью перезапусти Minecraft и подключись к серверу снова.");
         } else {
+            LOGGER.info("[RadLink] Client already has the current content pack; continuing login.");
             transfer.context.finish(TASK_TYPE);
         }
     }
@@ -242,6 +272,8 @@ public final class RadlinkContentSync {
         byte[] buffer = new byte[RadlinkNetwork.MAX_CHUNK_SIZE];
         for (int fileIndex = 0; fileIndex < snapshot.files.size(); fileIndex++) {
             ContentFile file = snapshot.files.get(fileIndex);
+            LOGGER.info("[RadLink] Sending file {}/{}: {} ({} bytes).",
+                fileIndex + 1, snapshot.files.size(), file.entry.path(), file.entry.size());
             long offset = 0;
             MessageDigest digest = newSha256();
 
@@ -264,6 +296,7 @@ public final class RadlinkContentSync {
             }
         }
         RadlinkNetwork.send(new RadlinkNetwork.ContentComplete(snapshot.transferId), connection);
+        LOGGER.info("[RadLink] Server finished sending content transfer {}.", snapshot.transferId);
     }
 
     private static ContentSnapshot scanContent(Path root) throws IOException {
@@ -519,6 +552,7 @@ public final class RadlinkContentSync {
             this.serverAddress = serverAddress;
             this.offer = offer;
             this.stagingDirectory = StartupContentPack.createStagingDirectory(serverAddress, offer.transferId());
+            LOGGER.info("[RadLink] Client staging content under {}.", stagingDirectory.toAbsolutePath());
             try {
                 prepareFiles();
                 skipEmptyFiles();
@@ -575,9 +609,13 @@ public final class RadlinkContentSync {
 
             for (RadlinkNetwork.FileEntry file : offer.files()) {
                 Path path = stagingDirectory.resolve(file.path()).normalize();
-                if (Files.size(path) != file.size() || !hashFile(path).equals(file.sha256())) {
+                long actualSize = Files.size(path);
+                String actualHash = hashFile(path);
+                if (actualSize != file.size() || !actualHash.equals(file.sha256())) {
                     throw new IOException("Контрольная сумма файла не совпадает: " + file.path());
                 }
+                LOGGER.info("[RadLink] Client file verified: {} ({} bytes, SHA-256 OK).",
+                    file.path(), actualSize);
             }
 
             StartupContentPack.publishDownloadedPack(

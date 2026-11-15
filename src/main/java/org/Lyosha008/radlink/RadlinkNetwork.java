@@ -2,10 +2,8 @@ package org.Lyosha008.radlink;
 
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraftforge.network.ChannelBuilder;
-import net.minecraftforge.network.Channel;
-import net.minecraftforge.network.NetworkDirection;
-import net.minecraftforge.network.SimpleChannel;
+import net.minecraftforge.network.*;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -55,10 +53,19 @@ public final class RadlinkNetwork {
             .decoder(ContentResult::decode)
             .consumerMainThread(RadlinkContentSync::handleResult)
             .add();
+        CHANNEL.messageBuilder(ContentResult.ClientResourceReload.class, 6, NetworkDirection.PLAY_TO_CLIENT)
+            .encoder(ContentResult.ClientResourceReload::encode)
+            .decoder(ContentResult.ClientResourceReload::decode)
+            .consumerMainThread((message, context) -> RadlinkClient.reloadResources())
+            .add();
     }
 
     static void send(Object message, net.minecraft.network.Connection connection) {
         CHANNEL.send(message, connection);
+    }
+
+    static void sendClientResourceReload(net.minecraft.server.level.ServerPlayer player) {
+        CHANNEL.send(new ContentResult.ClientResourceReload(), PacketDistributor.PLAYER.with(player));
     }
 
     public record FileEntry(String path, long size, String sha256) {}
@@ -168,6 +175,14 @@ public final class RadlinkNetwork {
             writeUuid(buffer, message.transferId);
             buffer.writeBoolean(message.restartRequired);
             buffer.writeUtf(message.error, 256);
+        }
+
+        public record ClientResourceReload() {
+            private static void encode(ClientResourceReload message, FriendlyByteBuf buffer) {}
+
+            private static ClientResourceReload decode(FriendlyByteBuf buffer) {
+                return new ClientResourceReload();
+            }
         }
 
         private static ContentResult decode(FriendlyByteBuf buffer) {

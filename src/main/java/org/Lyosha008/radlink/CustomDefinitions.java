@@ -6,6 +6,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.annotations.SerializedName;
 import com.google.gson.reflect.TypeToken;
+
 import java.io.IOException;
 import java.io.Reader;
 import java.lang.reflect.Type;
@@ -14,14 +15,21 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 public final class CustomDefinitions {
     private static final Gson GSON = new Gson();
-    private static final Type ITEM_TYPE = new TypeToken<List<CustomItemDefinition>>() {}.getType();
-    private static final Type BLOCK_TYPE=new TypeToken<List<CustomBlockDefinition>>() {}.getType();
-    private static final Type ARMOR_TYPE=new TypeToken<List<CustomArmorDefinition>>() {}.getType();
+    private static final Type ITEM_TYPE = new TypeToken<List<CustomItemDefinition>>() {
+    }.getType();
+    private static final Type BLOCK_TYPE = new TypeToken<List<CustomBlockDefinition>>() {
+    }.getType();
+    private static final Type ARMOR_TYPE = new TypeToken<List<CustomArmorDefinition>>() {
+    }.getType();
+    private static final Type MOB_TYPE = new TypeToken<List<CustomMobDefinition>>() {
+    }.getType();
 
-    private CustomDefinitions() {}
+    private CustomDefinitions() {
+    }
 
     public record CustomScriptDefinition(
         String id,
@@ -39,7 +47,8 @@ public final class CustomDefinitions {
     }
 
     public static List<CustomScriptDefinition> loadScripts(Path worldRoot) {
-        Type type = new TypeToken<List<CustomScriptDefinition>>() {}.getType();
+        Type type = new TypeToken<List<CustomScriptDefinition>>() {
+        }.getType();
         return readList(resolveWorldFile(worldRoot, "global.json"), type);
     }
 
@@ -55,8 +64,111 @@ public final class CustomDefinitions {
         return readList(resolveWorldFile(worldRoot, "armor_item.json"), ARMOR_TYPE);
     }
 
+    public static List<CustomMobDefinition> loadMobs(Path worldRoot) {
+        return readList(resolveWorldFile(worldRoot, "mobs.json"), MOB_TYPE);
+    }
+
+    public static MobModelDefinition loadMobModel(Path worldRoot, CustomMobDefinition definition) {
+        String id = definition.id;
+        if ("jem".equalsIgnoreCase(definition.modelFormat)) {
+            return BlockbenchModelImporter.loadJem(resolveEntityModel(worldRoot, id, "jem"));
+        }
+        if ("bbmodel".equalsIgnoreCase(definition.modelFormat)) {
+            return BlockbenchModelImporter.loadBbmodel(resolveEntityModel(worldRoot, id, "bbmodel")).model();
+        }
+        Path modelFile = worldRoot.resolve("assets").resolve(Radlink.MOD_ID)
+            .resolve("models").resolve("entity").resolve(id + ".json");
+        if (Files.notExists(modelFile)) {
+            throw new IllegalStateException("Missing model file for custom mob '" + id + "': " + modelFile);
+        }
+        try (Reader reader = Files.newBufferedReader(modelFile, StandardCharsets.UTF_8)) {
+            MobModelDefinition model = GSON.fromJson(reader, MobModelDefinition.class);
+            if (model == null || model.bones == null || model.bones.isEmpty()) {
+                throw new IllegalStateException("Custom mob model has no bones: " + modelFile);
+            }
+            return model;
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to load custom mob model from " + modelFile, e);
+        }
+    }
+
+    public static LoadedMobAssets loadMobAssets(Path worldRoot, CustomMobDefinition definition) {
+        if ("bbmodel".equalsIgnoreCase(definition.modelFormat)) {
+            BlockbenchModelImporter.ImportedModel imported = BlockbenchModelImporter
+                .loadBbmodel(resolveEntityModel(worldRoot, definition.id, "bbmodel"),
+                    definition.headRotationPivotOffset);
+            return new LoadedMobAssets(imported.model(), mapBbAnimations(imported.animations(), definition));
+        }
+        return new LoadedMobAssets(loadMobModel(worldRoot, definition),
+            loadMobAnimations(worldRoot, definition));
+    }
+
+    public static MobAnimationsDefinition loadMobAnimations(Path worldRoot, CustomMobDefinition definition) {
+        String id = definition.id;
+        if ("bbmodel".equalsIgnoreCase(definition.modelFormat)) {
+            MobAnimationsDefinition imported = BlockbenchModelImporter
+                .loadBbmodel(resolveEntityModel(worldRoot, id, "bbmodel")).animations();
+            return mapBbAnimations(imported, definition);
+        }
+        Path animationsFile = worldRoot.resolve("assets").resolve(Radlink.MOD_ID)
+            .resolve("animations").resolve("entity").resolve(id + ".json");
+        if (Files.notExists(animationsFile)) {
+            return new MobAnimationsDefinition();
+        }
+
+        try (Reader reader = Files.newBufferedReader(animationsFile, StandardCharsets.UTF_8)) {
+            MobAnimationsDefinition animations = GSON.fromJson(reader, MobAnimationsDefinition.class);
+            return animations == null ? new MobAnimationsDefinition() : animations;
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to load custom mob animations from " + animationsFile, e);
+        }
+    }
+
+    private static MobAnimationsDefinition mapBbAnimations(MobAnimationsDefinition imported,
+                                                           CustomMobDefinition definition) {
+        MobAnimationsDefinition mapped = new MobAnimationsDefinition();
+        MobAnimationDefinition idle = findAnimation(imported, definition.idleAnimation);
+        MobAnimationDefinition walk = findAnimation(imported, definition.walkAnimation);
+        MobAnimationDefinition attack = findAnimation(imported, definition.attackAnimation);
+        if (idle != null) {
+            mapped.animations.put("idle", idle);
+        }
+        if (walk != null) {
+            mapped.animations.put("walk", walk);
+        }
+        if (attack != null) {
+            mapped.animations.put("attack", attack);
+        }
+        return mapped;
+    }
+
+    private static MobAnimationDefinition findAnimation(MobAnimationsDefinition animations, String name) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        String normalized = name.toLowerCase(java.util.Locale.ROOT);
+        MobAnimationDefinition animation = animations.animations.get(normalized);
+        if (animation == null && normalized.startsWith("animation.")) {
+            animation = animations.animations.get(normalized.substring("animation.".length()));
+        }
+        return animation;
+    }
+
+    public record LoadedMobAssets(MobModelDefinition model, MobAnimationsDefinition animations) {
+    }
+
+    private static Path resolveEntityModel(Path worldRoot, String id, String extension) {
+        Path modelFile = worldRoot.resolve("assets").resolve(Radlink.MOD_ID)
+            .resolve("models").resolve("entity").resolve(id + "." + extension);
+        if (Files.notExists(modelFile)) {
+            throw new IllegalStateException("Missing " + extension + " model file for custom mob '" + id + "': " + modelFile);
+        }
+        return modelFile;
+    }
+
     public static List<CustomEffectDefinition> loadEffects(Path worldRoot) {
-        Type type = new TypeToken<List<CustomEffectDefinition>>() {}.getType();
+        Type type = new TypeToken<List<CustomEffectDefinition>>() {
+        }.getType();
         return readList(resolveWorldFile(worldRoot, "effects.json"), type);
     }
 
@@ -113,7 +225,64 @@ public final class CustomDefinitions {
         int maxStackSize,
         float hardness,
         float resistance,
-        boolean directional) {
+        boolean directional,
+        String type,
+        String harvestItem,
+        Integer stages,
+        Boolean bonemeal,
+        CropSize size,
+        Boolean mobsCanTrample,
+        String plantOn,
+        Boolean collision,
+        Boolean emitsLight,
+        Integer lightLevel) {
+
+        public boolean isCrop() {
+            return "crop".equalsIgnoreCase(type);
+        }
+
+        public int cropStages() {
+            return stages == null ? 8 : stages;
+        }
+
+        public boolean cropBonemealEnabled() {
+            return bonemeal == null || bonemeal;
+        }
+
+        public int cropWidth() {
+            return size == null || size.x() == null ? 1 : size.x();
+        }
+
+        public int cropHeight() {
+            return size == null || size.y() == null ? 1 : size.y();
+        }
+
+        public int cropDepth() {
+            return size == null || size.z() == null ? 1 : size.z();
+        }
+
+        public boolean cropAllowsMobTrampling() {
+            return mobsCanTrample == null || mobsCanTrample;
+        }
+
+        public String cropPlantOn() {
+            return plantOn == null || plantOn.isBlank() ? "minecraft:farmland" : plantOn;
+        }
+
+        public boolean hasCollision() {
+            return collision == null ? !isCrop() : collision;
+        }
+
+        public boolean lightEmissionEnabled() {
+            return emitsLight != null && emitsLight;
+        }
+
+        public int emittedLightLevel() {
+            return lightLevel == null ? 15 : lightLevel;
+        }
+    }
+
+    public record CropSize(Integer x, Integer y, Integer z) {
     }
 
     public record CustomArmorDefinition(
@@ -135,5 +304,139 @@ public final class CustomDefinitions {
         String name,
         String color,
         boolean isBad
-    ) {}
+    ) {
+    }
+
+    public static final class CustomMobDefinition {
+        public String id;
+        public String name;
+        @SerializedName("max_health")
+        public double maxHealth = 20.0;
+        @SerializedName("movement_speed")
+        public double movementSpeed = 0.25;
+        @SerializedName("attack_damage")
+        public double attackDamage = 2.0;
+        public double armor;
+        @SerializedName("follow_range")
+        public double followRange = 16.0;
+        @SerializedName("hitbox_width")
+        public float hitboxWidth = 0.6F;
+        @SerializedName("hitbox_height")
+        public float hitboxHeight = 1.8F;
+        @SerializedName("can_be_hurt")
+        public boolean canBeHurt = true;
+        @SerializedName("can_be_knocked_back")
+        public boolean canBeKnockedBack = true;
+        @SerializedName("can_move")
+        public boolean canMove = true;
+        @SerializedName("can_jump")
+        public boolean canJump = true;
+        @SerializedName("has_gravity")
+        public boolean hasGravity = true;
+        @SerializedName("despawn")
+        public boolean despawn = true;
+        @SerializedName("can_be_fished")
+        public boolean canBeFished = true;
+        @SerializedName("can_be_pushed_by_explosions")
+        public boolean canBePushedByExplosions = true;
+        @SerializedName("afraid_of_water")
+        public boolean afraidOfWater;
+        public boolean arthropod;
+        public boolean undead;
+        @SerializedName("zombified_piglin_anger")
+        public boolean zombifiedPiglinAnger;
+        public String behavior = "passive";
+        @SerializedName("look_at_player")
+        public boolean lookAtPlayer = true;
+        @SerializedName("random_look_around")
+        public boolean randomLookAround = true;
+        @SerializedName("model_scale")
+        public float modelScale = 1.0F;
+        @SerializedName("shadow_size")
+        public float shadowSize = 0.5F;
+        @SerializedName("head_rotation_pivot_offset")
+        public float[] headRotationPivotOffset = {0.0F, 0.0F, 0.0F};
+        @SerializedName("spawn_egg")
+        public boolean spawnEgg;
+        @SerializedName("spawn_egg_background_color")
+        public String spawnEggBackgroundColor = "#D29B54";
+        @SerializedName("spawn_egg_highlight_color")
+        public String spawnEggHighlightColor = "#F5E9CE";
+        public String texture;
+        @SerializedName("model_format")
+        public String modelFormat = "json";
+        @SerializedName("idle_animation")
+        public String idleAnimation = "idle";
+        @SerializedName("walk_animation")
+        public String walkAnimation = "walk";
+        @SerializedName("attack_animation")
+        public String attackAnimation = "attack";
+        @SerializedName("detection_range")
+        public float detectionRange = 16.0F;
+        @SerializedName("trigger_cooldown_ticks")
+        public int triggerCooldownTicks = 20;
+        public JsonObject trigger;
+        @SerializedName("then")
+        public JsonElement thenActions;
+
+        public String texturePath() {
+            return texture == null || texture.isBlank() ? "entity/" + id : texture;
+        }
+    }
+
+    public static final class MobModelDefinition {
+        @SerializedName("texture_width")
+        public int textureWidth = 64;
+        @SerializedName("texture_height")
+        public int textureHeight = 64;
+        public List<MobBoneDefinition> bones = new ArrayList<>();
+    }
+
+    public static final class MobBoneDefinition {
+        public String name;
+        public float[] pivot = {0.0F, 0.0F, 0.0F};
+        public float[] rotation = {0.0F, 0.0F, 0.0F};
+        public List<MobCubeDefinition> cubes = new ArrayList<>();
+        public List<MobBoneDefinition> children = new ArrayList<>();
+    }
+
+    public static final class MobCubeDefinition {
+        public float[] origin;
+        public float[] size;
+        public int[] uv;
+        @SerializedName("face_uvs")
+        public Map<String, float[]> faceUvs;
+        public boolean mirror;
+    }
+
+    public static final class MobAnimationsDefinition {
+        public Map<String, MobAnimationDefinition> animations = new java.util.LinkedHashMap<>();
+    }
+
+    public static final class MobAnimationDefinition {
+        public boolean loop = true;
+        @SerializedName("length_ticks")
+        public float lengthTicks = 20.0F;
+        public Map<String, MobBoneAnimationDefinition> bones = new java.util.LinkedHashMap<>();
+    }
+
+    public static final class MobBoneAnimationDefinition {
+        public List<MobKeyframeDefinition> position = new ArrayList<>();
+        public List<MobKeyframeDefinition> rotation = new ArrayList<>();
+        public List<MobKeyframeDefinition> scale = new ArrayList<>();
+    }
+
+    public static final class MobKeyframeDefinition {
+        public float time;
+        public float[] value;
+        public String interpolation = "linear";
+        @SerializedName("bezier_left_time")
+        public float[] bezierLeftTime;
+        @SerializedName("bezier_left_value")
+        public float[] bezierLeftValue;
+        @SerializedName("bezier_right_time")
+        public float[] bezierRightTime;
+        @SerializedName("bezier_right_value")
+        public float[] bezierRightValue;
+    }
 }

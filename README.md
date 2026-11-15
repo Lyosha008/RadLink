@@ -1,6 +1,6 @@
 # RadLink Mod Documentation
 
-RadLink is a Minecraft Forge mod that lets you create custom items, events, blocks, armor, effects, and fully customize the game's Main Menu using flexible JSON configurations and a built-in script engine.
+RadLink is a Minecraft Forge mod that lets you create custom items, mobs, events, blocks, armor, effects, and fully customize the game's Main Menu using flexible JSON configurations and a built-in script engine.
 
 # ATTENTION!
 * Not all files here are updated all the time, so taking world files, for example, Changi or player files, is not the best idea.
@@ -25,6 +25,7 @@ RadLink is a Minecraft Forge mod that lets you create custom items, events, bloc
 6. [Actions (`then` / `Then`)](#6-actions-then--then)
 7. [Variables and Placeholders](#7-variables-and-placeholders)
 8. [Branching Logic (`case`)](#8-branching-logic-case)
+9. [Creating Custom Mobs](#9-creating-custom-mobs)
 
 ---
 
@@ -59,6 +60,7 @@ Clients do not need to copy these files manually. Only RadLink definitions, `pac
 | `global.json` | Global events and world tickers |
 | `items.json` | Item scripts and definitions (including interaction triggers) |
 | `menu_background.json` | Customization of the main menu and buttons |
+| `mobs.json` | Custom mob attributes and behavior |
 | `variables.json` | Dynamic world variable storage |
 | `pack.mcmeta` | Metadata for datapack / resource pack |
 
@@ -125,7 +127,7 @@ The file name (without `.json`) becomes the command name. For example, `customse
   "actions": [
     {
       "type": "chat_message",
-      "say": "Команда выполнена!"
+      "say": "Command executed!"
     }
   ]
 }
@@ -177,12 +179,41 @@ Define blocks in the root `radlink/blocks.json` file. Each entry creates both a 
     "maxStackSize": 64,
     "hardness": 3.0,
     "resistance": 6.0,
+    "directional": false,
+    "emitsLight": true,
+    "lightLevel": 12
+  }
+]
+```
+
+Supported block fields are `id`, `name`, `maxStackSize`, `hardness`, `resistance`, `directional`, `collision`, `emitsLight`, and `lightLevel`. `collision` controls whether entities collide with the block and defaults to `true` for regular blocks and `false` for crops. Set it to `false` to walk through a regular block or `true` to make a crop solid. Set `emitsLight` to `true` to enable block light, then set `lightLevel` from 0 to 15 (default 15); without `emitsLight: true`, the block does not emit light. Hardness and resistance control breaking and explosion resistance. A normal block uses the same texture on every face. RadLink creates a default cube model, blockstate file, and item model if the corresponding files do not exist. This creates a basic solid block that drops itself; `blocks.json` does not configure block inventories, special drop tables, sounds, or other block behavior. Use a `who: "block"` script in `global.json` for supported script behavior.
+
+Growing crops can also be defined in `blocks.json` with `"type": "crop"` and a `harvestItem`. Crops use vanilla random growth and lighting behavior. `plantOn` selects the block the crop is planted on; it defaults to `minecraft:farmland`, and an unqualified block ID is interpreted in the `minecraft` namespace. `stages` controls the number of growth stages from 1 to 8 (default 8), `bonemeal` enables or disables bone-meal growth (default `true`), and `mobsCanTrample` controls whether mobs can trample the farmland beneath the crop (default `true`). The crop's own item (`radlink:<id>`) is its seed and can be replanted. A mature crop drops one configured harvest item, and breaking any age drops one seed. `harvestItem` accepts a namespaced item ID such as `minecraft:carrot`; an unqualified ID is interpreted as `radlink:<id>`.
+
+The optional `size` object sets the real occupied block dimensions: `x`, `y`, and `z` each range from 1 to 4, defaulting to 1. For example, `{"x": 1, "y": 2, "z": 1}` makes a two-block-tall crop, while `{"x": 2, "y": 2, "z": 2}` occupies a 2×2×2 block volume. The whole volume must be clear when planting; breaking any part removes the entire crop, and drops are only produced once. Multi-block crops render each occupied cell using the same stage texture.
+
+```json
+[
+  {
+    "id": "blueberry",
+    "name": "blueberry",
+    "type": "crop",
+    "harvestItem": "minecraft:sweet_berries",
+    "plantOn": "minecraft:farmland",
+    "stages": 5,
+    "bonemeal": false,
+    "mobsCanTrample": false,
+    "collision": false,
+    "size": { "x": 1, "y": 2, "z": 1 },
+    "maxStackSize": 64,
+    "hardness": 0.0,
+    "resistance": 0.0,
     "directional": false
   }
 ]
 ```
 
-Supported block fields are `id`, `name`, `maxStackSize`, `hardness`, `resistance`, and `directional`. Hardness and resistance control breaking and explosion resistance. A normal block uses the same texture on every face. RadLink creates a default cube model, blockstate file, and item model if the corresponding files do not exist. This creates a basic solid block that drops itself; `blocks.json` does not configure block inventories, special drop tables, sounds, or other block behavior. Use a `who: "block"` script in `global.json` for supported script behavior.
+Provide one transparent stage texture per stage at `radlink/assets/radlink/textures/block/blueberry_stage0.png` through `blueberry_stage4.png` for the five-stage example. RadLink generates the crop models, age/part blockstates, seed item model, and a default loot table. Existing custom files are preserved; generated blockstates and loot tables from older RadLink versions are upgraded to include the new part property. Edit or remove generated files if you want to replace the defaults.
 
 For the example above, the default texture path is:
 
@@ -235,6 +266,8 @@ assets/radlink/textures/block/copper_panel_top.png
 ```
 
 RadLink generates the matching cube model and horizontal-facing blockstate when those files are absent. If you provide your own model or blockstate, it must include the facing variants required by the directional block.
+
+Custom mobs have their own top-level guide in [Section 9](#9-creating-custom-mobs).
 
 ### Custom potion effects
 
@@ -347,7 +380,7 @@ serverOrWorldName = "RadLink.aternos.me:29550"
 
 For multiplayer synchronization, install the same RadLink version on the client and the Forge server, put definitions/assets under the active server world's `radlink/` folder, and set `serverOrWorldName` to the server's IP/host. The port may be omitted; this is recommended for worlds opened to LAN because Minecraft assigns a new port each time. The server world folder is selected from `server.properties` (`level-name`, default `world`). No HTTP server, extra port, or separate URL is used: files travel over the existing Forge connection. Servers on the same host share one cache, which is updated when content changes.
 
-On the first connection, RadLink compares the server content with the local cache and downloads changed files before Forge synchronizes item/block/effect registries. It then disconnects with a restart notice. Fully close and relaunch Minecraft, then reconnect; simply rejoining without restarting does not register new content. If the cache already matches, the connection continues normally. Only the current content pack is retained per host, so changed ports and updates do not accumulate duplicate packs. A transfer is limited to 1,024 files, 32 MiB per file, and 64 MiB total.
+On the first connection, RadLink compares the server content with the local cache and downloads changed files before Forge synchronizes item/block/effect registries. It then disconnects with a restart notice. Fully close and relaunch Minecraft, then reconnect; simply rejoining without restarting does not register new content. If the cache already matches, the connection continues normally. The client stores each snapshot as a single-line Base64 `.radlinkcache` file in `.minecraft/radlink/cache`. The compressed contents are encrypted with AES-GCM; a random local key is generated in `.minecraft/config/radlink-cache.key`. This prevents casual viewing, but is not protection against someone who can inspect the client and its local key. At most three cache files are retained globally; the oldest unused cache is removed when a new one is added. At startup, RadLink temporarily decrypts the selected cache to a ZIP file for Minecraft's resource loader and removes that temporary file when Minecraft exits. A transfer is limited to 1,024 files, 32 MiB per file, and 64 MiB total.
 
 ---
 
@@ -762,7 +795,6 @@ Minecraft block, item, and entity IDs may omit the namespace: `"dirt"` is treate
 }
 ```
 *1 tick = 1/20 second. `return_delay_ticks: 60` = 3 seconds.*
-
 ---
 
 ## 7. Variables and Placeholders
@@ -836,4 +868,271 @@ This file is managed automatically by the mod. You generally do not need to edit
         ]
     }
 ]
+```
+
+---
+
+## 9. Creating Custom Mobs
+
+RadLink custom mobs let you define basic attributes and behavior, then provide a model, PNG texture, and optional idle, walk, and attack animations. The mob definition, model, and texture are read during startup; restart the game/server after changing them.
+
+### Where to put model and animation files
+
+All custom mob files go in the `radlink` folder inside the world folder:
+
+- Single-player world: `.minecraft/saves/<world_name>/radlink/`
+- Server: `<server_world_folder>/radlink/` (the world folder is usually named `world`)
+
+For a mob with `"id": "heat_core"`, the folder structure looks like this:
+
+```text
+<world_folder>/radlink/
+├── mobs.json
+└── assets/
+    └── radlink/
+        ├── models/
+        │   └── entity/
+        │       ├── heat_core.bbmodel    # or heat_core.jem or heat_core.json
+        ├── animations/
+        │   └── entity/
+        │       └── heat_core.json        # optional RadLink animations for JSON/JEM models
+        └── textures/
+            └── entity/
+                └── heat_core.png
+```
+
+Replace `<world_folder>` with your actual world folder; do not include the angle brackets in the folder name. The model filename must match the mob's `id`. For `.bbmodel`, animations are stored inside the model file, so no separate animation file is needed. The `.java` file exported by Blockbench is Java source code for a mod project; it is not a standalone animation asset that RadLink loads from the world folder. RadLink reads the animation data from the `.bbmodel` itself. For RadLink JSON models and `.jem`, `animations/entity/heat_core.json` is an optional RadLink-specific animation file.
+
+On a server, these files must be placed in the server's world folder. RadLink sends them to connecting clients. In single-player, place them in that world's folder.
+
+### Define the mob
+
+Create the mob list in `<world_folder>/radlink/mobs.json`. Each entry registers a summonable mob as `radlink:<id>`:
+
+```json
+[
+  {
+    "id": "heat_core",
+    "name": "Heat Core",
+    "max_health": 40,
+    "movement_speed": 0.22,
+    "attack_damage": 6,
+    "armor": 10,
+    "follow_range": 20,
+    "hitbox_width": 0.9,
+    "hitbox_height": 1.6,
+    "can_be_hurt": true,
+    "can_be_knocked_back": true,
+    "can_be_pushed_by_explosions": true,
+    "can_move": true,
+    "can_jump": true,
+    "afraid_of_water": false,
+    "arthropod": false,
+    "undead": false,
+    "zombified_piglin_anger": false,
+    "has_gravity": true,
+    "despawn": true,
+    "can_be_fished": true,
+    "behavior": "neutral",
+    "look_at_player": true,
+    "random_look_around": true,
+    "spawn_egg": true,
+    "spawn_egg_background_color": "#D29B54",
+    "spawn_egg_highlight_color": "#F5E9CE",
+    "model_scale": 1.0,
+    "shadow_size": 0.5,
+    "head_rotation_pivot_offset": [0.0, 4.0, 0.0],
+    "texture": "entity/heat_core"
+  }
+]
+```
+
+Options for each `mobs.json` entry:
+
+| Field | Default | Description |
+|---|---:|---|
+| `id` | required | Lowercase entity ID, used as `/summon radlink:<id>`. |
+| `name` | Minecraft default | Display name of the mob. |
+| `max_health` | `20` | Maximum health points. |
+| `movement_speed` | `0.25` | Movement speed attribute. |
+| `attack_damage` | `2` | Melee damage attribute. |
+| `armor` | `0` | Armor points that reduce incoming damage. Each armor icon represents 2 points (for example, `10` shows 5 icons). |
+| `follow_range` | `16` | Distance used to find/track targets. |
+| `hitbox_width`, `hitbox_height` | `0.6`, `1.8` | Collision and selection box, in blocks. |
+| `behavior` | `passive` | `passive`, `neutral` (retaliates when hurt), or `hostile` (targets players). Neutral/hostile mobs use melee attacks. |
+| `can_be_hurt` | `true` | `false` makes the mob immune to damage. |
+| `can_be_knocked_back` | `true` | `false` gives full resistance to damage knockback. |
+| `can_move` | `true` | `false` disables walking/attack movement and prevents pushes/knockback from moving the mob. It can still fall if gravity is enabled. |
+| `can_jump` | `true` | `false` prevents the mob from jumping, including jumps triggered by its AI. |
+| `can_be_pushed_by_explosions` | `true` | `false` prevents explosion knockback without preventing explosion damage. |
+| `afraid_of_water` | `false` | Gives the mob Enderman-like water sensitivity: it avoids water while pathfinding and takes damage in water or rain. |
+| `arthropod` | `false` | Gives the mob Minecraft's arthropod type, including Bane of Arthropods interactions. Cannot be combined with `undead: true`. |
+| `undead` | `false` | Gives the mob Minecraft's undead type, including Smite, healing/harming potion behavior, and undead-targeting interactions. Cannot be combined with `arthropod: true`. |
+| `zombified_piglin_anger` | `false` | When hurt, the mob targets its attacker and nearby custom mobs with this option enabled join the retaliation. |
+| `has_gravity` | `true` | `false` disables gravity so the mob stays at its current height; this does not add flying AI. |
+| `despawn` | `true` | `false` prevents natural despawning when the mob is far from players. |
+| `can_be_fished` | `true` | `false` prevents the fishing hook from reeling the mob in. |
+| `look_at_player` | `true` | Whether the mob looks at nearby players. |
+| `random_look_around` | `true` | Whether the mob uses vanilla AI to turn its head and look around on its own. |
+| `model_scale`, `shadow_size` | `1`, `0.5` | Rendered model scale and shadow size; model scale does not resize the hitbox. |
+| `head_rotation_pivot_offset` | `[0, 0, 0]` | Offsets the head's rotation pivot as `[x, y, z]` model units for Blockbench models, without moving it at rest. Positive Y raises the pivot; `16` model units equal one block. |
+| `texture` | `entity/<id>` | Texture path, relative to `assets/radlink/textures/`, without `.png`. |
+| `model_format` | `json` | Model file format: `json` (`<id>.json`), `jem` (`<id>.jem`), or `bbmodel` (`<id>.bbmodel`), stored in `assets/radlink/models/entity/`. |
+| `idle_animation`, `walk_animation`, `attack_animation` | `idle`, `walk`, `attack` | Animation names. For `bbmodel`, these select embedded Blockbench animations for idle, movement, and successful melee hits; an `animation.` prefix is optional. The other formats use RadLink animation keys; omit unused tracks from the animation definition. |
+| `spawn_egg` | `false` | `true` registers a spawn egg in the RadLink creative tab; it also works in-world and in dispensers. |
+| `spawn_egg_background_color`, `spawn_egg_highlight_color` | `#D29B54`, `#F5E9CE` | Six-digit RGB hex colors (`#RRGGBB`, `RRGGBB`, or `0xRRGGBB`) for the egg's two tinted layers. |
+| `detection_range` | `16` | Radius in blocks for a configured `trigger.detected` condition. |
+| `trigger_cooldown_ticks` | `20` | Minimum ticks between executions of a mob's `then` actions while its detected entity remains nearby. |
+
+Set both `can_move` and `has_gravity` to `false` for a stationary mob that hovers at the height where it was spawned. Spawn mobs with `/summon radlink:<id>`; natural spawn rules are not generated.
+
+### Add mob triggers and actions
+
+Mobs can detect nearby entities and run actions from their own `mobs.json` entry. The current trigger is `detected.type`; the value can be an entity ID such as `zombie` or `minecraft:zombie`. The mob checks within `detection_range` and runs the actions no more often than `trigger_cooldown_ticks`:
+
+```json
+{
+  "detection_range": 16,
+  "trigger_cooldown_ticks": 20,
+  "trigger": {
+    "detected": { "type": "minecraft:zombie" }
+  },
+  "then": [
+    { "animation": "attack" },
+    { "sound": "arrow.shoot" },
+    {
+      "Shoot": {
+        "projectile": "minecraft:arrow",
+        "in": "trigger",
+        "speed": 1.5,
+        "inaccuracy": 1.0
+      }
+    }
+  ]
+}
+```
+
+`animation` plays the mob's configured `attack_animation`; `sound` accepts a sound ID (including the shorthand `arrow.shoot`) or an object such as `{ "id": "minecraft:entity.arrow.shoot", "volume": 1, "pitch": 1 }`. `Shoot` creates the specified vanilla projectile, assigns the custom mob as its owner, and aims it at the detected entity when `"in": "trigger"` is set. Other `then` entries are processed by RadLink's regular script action engine.
+
+### Import a Blockbench model
+
+Set the model format in the mob's `mobs.json` entry. For example:
+
+```json
+{
+  "id": "heat_core",
+  "name": "Heat Core",
+  "model_format": "bbmodel",
+  "idle_animation": "idle",
+  "walk_animation": "walk",
+  "attack_animation": "attack",
+  "texture": "entity/heat_core"
+}
+```
+
+For `.bbmodel`:
+
+1. In Blockbench, create a model using the **Modded Entity** format and save it as `heat_core.bbmodel`.
+2. Put the model file here: `<world_folder>/radlink/assets/radlink/models/entity/heat_core.bbmodel`.
+3. Export the PNG texture separately and put it here: `<world_folder>/radlink/assets/radlink/textures/entity/heat_core.png`.
+4. Add the `model_format`, `idle_animation`, `walk_animation`, and `attack_animation` fields to the mob entry. Each value must match an animation name in Blockbench. `idle_animation` plays while standing, `walk_animation` while moving, and `attack_animation` when the mob successfully hits a target. For example, set `attack_animation` to `attack` or `animation.attack` for an animation named `attack`.
+5. Restart the world or server.
+
+The `.bbmodel` importer supports bones, cubes, per-face UVs, and position, rotation, and scale animations embedded in the Blockbench project. It supports the `Modded Entity` project format, including its `modded_entity_flip_y` coordinate setting. PNG textures are not extracted automatically; export the texture separately and make sure the `texture` path in `mobs.json` matches the PNG's name and location. Cubes are supported, but arbitrary meshes and planes are not. Animations exported as `.java` source are not needed: keep them in the `.bbmodel` and select their names in `mobs.json`.
+
+For `.jem`, use the same model folder but name the file `heat_core.jem`, and set `"model_format": "jem"` in `mobs.json`. JEM imports the model and texture coordinates, but not animations. To add animations, create a separate RadLink file at `<world_folder>/radlink/assets/radlink/animations/entity/heat_core.json`; an example is provided below in the "Add animations" subsection.
+
+If `"model_format": "json"` is specified or omitted, RadLink uses its own model at `assets/radlink/models/entity/heat_core.json`. Optional animations for this format are defined in `assets/radlink/animations/entity/heat_core.json`.
+
+### Make the model
+
+For the example mob with `"id": "heat_core"`, create `<world_folder>/radlink/assets/radlink/models/entity/heat_core.json`:
+
+```json
+{
+  "texture_width": 64,
+  "texture_height": 64,
+  "bones": [
+    {
+      "name": "body",
+      "pivot": [0, 0, 0],
+      "cubes": [
+        { "origin": [-4, -12, -2], "size": [8, 12, 4], "uv": [0, 0] }
+      ],
+      "children": [
+        {
+          "name": "head",
+          "pivot": [0, -12, 0],
+          "cubes": [
+            { "origin": [-3, -6, -3], "size": [6, 6, 6], "uv": [0, 16] }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+Each bone can have a `pivot`, starting `rotation` in degrees, `cubes`, and nested `children`. Bone names must be unique; a bone named `head` follows the mob's head look direction. Cube `origin`, `size`, and bone `pivot` are `[x, y, z]` in model units (16 units equal one block); model Y increases downward. The cube origin and its size describe its box, while the pivot is the point around which its bone rotates.
+
+### Draw a texture that fits the model
+
+The texture is an atlas: one flat PNG containing the painted surfaces of every cube. It is not a picture of the whole mob. For the example, make a **64 × 64 pixel RGBA PNG** named `<world_folder>/radlink/assets/radlink/textures/entity/heat_core.png`; the `texture_width` and `texture_height` in the model must match the PNG's actual dimensions. If the `texture` field in `mobs.json` is omitted, the texture defaults to `entity/<id>`. Otherwise it is a resource path without `textures/` or `.png` (for example `entity/heat_core`).
+
+For each cube, `uv: [u, v]` is the pixel coordinate of the **top-left corner of that cube's UV net** on the atlas. RadLink uses Minecraft Java's standard box UV layout: the six faces are packed as a rectangular strip, not independently positioned. If a cube has size `[X, Y, Z]`, its net needs `2 * (X + Z)` pixels in width and `Y + Z` pixels in height. The side faces occupy the middle `Y` rows; the top and bottom face strips each occupy `Z` rows. For example, the body above has size `[8, 12, 4]`, so its net is **24 × 16 pixels** starting at `[0, 0]`.
+
+The body net can be thought of as two aligned strips (each row is schematic):
+
+```text
+Caps:  u=0    [empty 4][  top 8  ][ bottom 8 ][empty 4]   (4 px high)
+Sides: u=0    [west 4][ north 8 ][ east 4 ][ south 8 ]    (12 px high)
+```
+
+In the diagram, the four side faces span `Y` pixels vertically and have widths `Z, X, Z, X`; the two cap faces are `X × Z`. Minecraft's standard layout determines which edge of each face touches each neighboring edge. Paint the adjacent edge pixels consistently so there are no visible color seams when the cube is assembled. This same rule applies to the head cube, whose `[0, 16]` UV and `[6, 6, 6]` size require a **24 × 12 pixel** net.
+
+Practical workflow:
+
+1. Decide the cube sizes and atlas dimensions first. Keep each cube's full net inside the atlas and give different cubes separate, non-overlapping UV rectangles. UV coordinates and sizes are in pixels, not model units.
+2. In your pixel-art editor, create a transparent PNG at the exact atlas dimensions. Draw each cube's six faces in its allocated rectangle, using the net dimensions above. Use crisp pixels; if your editor has scaling/interpolation options, use nearest-neighbor when zooming or resizing.
+3. Use a consistent orientation and lighting convention across faces (for example, slightly lighter top and darker underside). Mark face boundaries temporarily in a separate layer if helpful, then remove the guide layer before exporting.
+4. Export as PNG with the exact filename and dimensions. Alpha transparency can make texels transparent, but it does not remove a geometric face from a cube.
+5. Start the server and client and test with `/summon radlink:heat_core`. Check every side and the top/bottom in-game; UV misalignment, stretched art, and seams are easiest to catch by rotating around the mob. Adjust UV placement or artwork and restart to reload.
+
+Avoid putting a UV rectangle partly outside the atlas or overlapping another cube's rectangle: that produces clipped or shared artwork. A larger atlas provides more pixels for details, but does not change model dimensions. A larger cube UV net provides more texture pixels for that cube; it does not automatically scale the geometry. RadLink's own JSON format uses one shared UV origin per cube and the fixed Minecraft box layout; use the `.bbmodel` importer when the model needs independent UVs for each face.
+
+### Add animations
+
+For the RadLink JSON model and `.jem`, optional RadLink animations go in `<world_folder>/radlink/assets/radlink/animations/entity/heat_core.json`. This JSON format is only for those model formats. For `.bbmodel`, animations are embedded in the Blockbench project; select their names with `idle_animation`, `walk_animation`, and `attack_animation` in `mobs.json`. RadLink blends idle and walk animations based on movement and plays the attack animation after the mob lands a melee hit. Do not copy Blockbench's generated `.java` source into the world's `animations/entity` folder. In RadLink animation JSON, times are in ticks; keyframe values are `[x, y, z]`, with rotations in degrees, positions in model units, and scales as multipliers:
+
+```json
+{
+  "animations": {
+    "idle": {
+      "loop": true,
+      "length_ticks": 20,
+      "bones": {
+        "head": {
+          "rotation": [
+            { "time": 0, "value": [0, 0, -4] },
+            { "time": 10, "value": [0, 0, 4] },
+            { "time": 20, "value": [0, 0, -4] }
+          ]
+        }
+      }
+    },
+    "walk": {
+      "loop": true,
+      "length_ticks": 10,
+      "bones": {
+        "body": {
+          "rotation": [
+            { "time": 0, "value": [-4, 0, 0] },
+            { "time": 5, "value": [4, 0, 0] },
+            { "time": 10, "value": [-4, 0, 0] }
+          ]
+        }
+      }
+    }
+  }
+}
 ```

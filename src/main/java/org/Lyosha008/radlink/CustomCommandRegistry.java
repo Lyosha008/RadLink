@@ -8,6 +8,8 @@ import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -25,12 +27,35 @@ public class CustomCommandRegistry {
                 .requires(source -> source.hasPermission(2))
                 .then(Commands.literal("reload")
                     .executes(context -> {
-                        context.getSource().getServer().getCommands().performPrefixedCommand(
-                            context.getSource(), "reload"
+                        var source = context.getSource();
+                        MinecraftServer server = source.getServer();
+                        source.sendSuccess(
+                            () -> Component.literal("[RadLink] Перезагружаются наборы данных сервера..."),
+                            true
                         );
-                        context.getSource().sendSuccess(
-                            () -> Component.literal("§a[RadLink] Команды обновлены!"), true
-                        );
+                        server.reloadResources(server.getPackRepository().getSelectedIds())
+                            .whenComplete((result, error) -> server.execute(() -> {
+                                if (error != null) {
+                                    source.sendFailure(Component.literal(
+                                        "[RadLink] Не удалось перезагрузить ресурсы сервера: "
+                                            + error.getMessage()
+                                    ));
+                                    return;
+                                }
+                                ScriptEngine.resetCaches();
+                                WeatherTracker.reset();
+                                for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+                                    RadlinkNetwork.sendClientResourceReload(player);
+                                }
+                                source.sendSuccess(
+                                    () -> Component.literal(
+                                        "[RadLink] Наборы данных сервера обновлены: перезагружены текстуры, модели, "
+                                            + "звуки, JSON-команды, кэши скриптов и креатив-таб клиентов. "
+                                            + "Новые блоки, предметы и мобы требуют перезапуска Minecraft."
+                                    ),
+                                    true
+                                );
+                            }));
                         return 1;
                     })
                 )

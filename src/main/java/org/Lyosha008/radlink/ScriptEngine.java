@@ -61,6 +61,14 @@ public class ScriptEngine {
     private static final Map<UUID, Long> playerDeathTracker = new HashMap<>();
     private static final long DEATH_EVENT_DEBOUNCE_TICKS = 5;
 
+    public static void resetCaches() {
+        invalidTimeCyclesLogged.clear();
+        isNewDayThisTick = false;
+        lastProcessedTick = -1;
+        rainStartTick = -1;
+        playerDeathTracker.clear();
+    }
+
     public static void processDeathEvents(ServerPlayer player, DamageSource source) {
         if (player == null || player.level().isClientSide()) return;
 
