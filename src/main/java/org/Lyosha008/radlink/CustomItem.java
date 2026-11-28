@@ -48,7 +48,7 @@ public class CustomItem extends Item {
     }
 
     @Override
-    public Component getName(ItemStack stack) {return Component.translatable("item." + Radlink.MOD_ID + "." + id);}
+    public Component getName(ItemStack stack) {return Component.translatable(Radlink.itemTranslationKey(id));}
 
     @Override
     public int getUseDuration(ItemStack stack) {
@@ -107,9 +107,7 @@ public class CustomItem extends Item {
         return ifCondition == null || !ifCondition.has("player") || matchesCondition(player, ifCondition);
     }
 
-    public boolean isProjectile() {
-        return projectile;
-    }
+    public boolean isProjectile() {return projectile;}
 
     private static boolean matchesCondition(Player player, JsonObject condition) {
         if (condition == null || condition.isJsonNull()) {
@@ -136,6 +134,7 @@ public class CustomItem extends Item {
                 && matchesEquipmentRule(player.getItemBySlot(EquipmentSlot.CHEST), chestSlot);
     }
 
+    @SuppressWarnings("deprecation")
     private static boolean matchesEquipmentRule(ItemStack stack, JsonElement ruleElement) {
         JsonElement equals = ruleElement.getAsJsonObject().get("==");
         if (equals == null || equals.isJsonNull()) {

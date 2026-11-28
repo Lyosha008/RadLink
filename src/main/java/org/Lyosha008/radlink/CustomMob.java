@@ -30,9 +30,14 @@ import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
 import net.minecraft.world.entity.ai.goal.target.HurtByTargetGoal;
 import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
 import net.minecraft.world.level.pathfinder.BlockPathTypes;
+import net.minecraft.world.entity.projectile.AbstractArrow;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.registries.ForgeRegistries;
 
@@ -210,6 +215,7 @@ public class CustomMob extends PathfinderMob {
         tickConfiguredTrigger();
     }
 
+    @SuppressWarnings("deprecation")
     private void tickConfiguredTrigger() {
         if (level().isClientSide || !(level() instanceof ServerLevel serverLevel)
             || definition.trigger == null || !definition.trigger.has("detected")
@@ -224,7 +230,7 @@ public class CustomMob extends PathfinderMob {
         }
         String typeId = detected.get("type").getAsString();
         ResourceLocation location = ResourceLocation.tryParse(typeId.contains(":") ? typeId : "minecraft:" + typeId);
-        EntityType<?> targetType = location == null ? null : ForgeRegistries.ENTITY_TYPES.getValue(location);
+        EntityType<?> targetType = location == null ? null : BuiltInRegistries.ENTITY_TYPE.get(location);
         if (targetType == null) {
             return;
         }
@@ -239,8 +245,63 @@ public class CustomMob extends PathfinderMob {
             return;
         }
 
+        // Check "if" condition (e.g., "see": "trigger")
+        if (definition.ifCondition != null && !definition.ifCondition.isJsonNull()) {
+            if (!checkIfCondition(definition.ifCondition, target)) {
+                return;
+            }
+        }
+
         nextTriggerTick = tickCount + definition.triggerCooldownTicks;
         executeConfiguredActions(serverLevel, target);
+    }
+
+    /**
+     * Checks the "if" condition block for a mob trigger.
+     * Supports: {"see": "trigger"} — requires line of sight to target
+     * Supports: {"see": {"target": "trigger", "throughWalls": true}} — sees through walls
+     */
+    private boolean checkIfCondition(JsonObject ifCondition, Entity target) {
+        if (ifCondition.has("see")) {
+            JsonElement seeElem = ifCondition.get("see");
+            boolean throughWalls = false;
+
+            if (seeElem.isJsonObject()) {
+                JsonObject seeObj = seeElem.getAsJsonObject();
+                if (!"trigger".equalsIgnoreCase(seeObj.get("target").getAsString())) {
+                    return false;
+                }
+                throughWalls = seeObj.has("throughWalls") && seeObj.get("throughWalls").getAsBoolean();
+            } else if (seeElem.isJsonPrimitive()) {
+                if (!"trigger".equalsIgnoreCase(seeElem.getAsString())) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+
+            if (throughWalls) {
+                return true;
+            }
+            return canSeeTarget(target);
+        }
+        return true;
+    }
+
+    /**
+     * Checks if there is a clear line of sight from this mob to the target using raycasting.
+     */
+    private boolean canSeeTarget(Entity target) {
+        Vec3 eyePos = this.getEyePosition();
+        Vec3 targetEyePos = target.getEyePosition();
+
+        ClipContext context = new ClipContext(eyePos, targetEyePos, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this);
+        BlockHitResult hit = level().clip(context);
+
+        if (hit == null || hit.getType() == HitResult.Type.MISS) {
+            return true;
+        }
+        return false;
     }
 
     private void executeConfiguredActions(ServerLevel serverLevel, Entity target) {
@@ -287,6 +348,7 @@ public class CustomMob extends PathfinderMob {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void playConfiguredSound(ServerLevel serverLevel, JsonElement soundElement) {
         String soundId;
         float volume = 1.0F;
@@ -317,6 +379,7 @@ public class CustomMob extends PathfinderMob {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void shootAtTrigger(ServerLevel serverLevel, Entity target, JsonObject settings) {
         if (!settings.has("projectile")
             || (settings.has("in") && !"trigger".equalsIgnoreCase(settings.get("in").getAsString()))) {
@@ -344,9 +407,21 @@ public class CustomMob extends PathfinderMob {
         yHeadRotO = yaw;
         projectile.setOwner(this);
         projectile.moveTo(start.x, start.y, start.z, yaw, pitch);
-        projectile.shoot(direction.x, direction.y, direction.z,
-            settings.has("speed") ? settings.get("speed").getAsFloat() : 1.5F,
-            settings.has("inaccuracy") ? settings.get("inaccuracy").getAsFloat() : 1.0F);
+        float baseInaccuracy = settings.has("inaccuracy") ? settings.get("inaccuracy").getAsFloat() : 1.0F;
+        // Intelligence reduces inaccuracy: higher intelligence = more accurate shots
+        // Formula: finalInaccuracy = baseInaccuracy * (1.0 - intelligence), clamped to minimum 0.1
+        float finalInaccuracy = Mth.clamp(baseInaccuracy * (1.0F - definition.intelligence), 0.1F, baseInaccuracy);
+        float speed = settings.has("speed") ? settings.get("speed").getAsFloat() : 1.5F;
+        projectile.shoot(direction.x, direction.y, direction.z, speed, finalInaccuracy);
+        if (settings.has("damage")) {
+            double desiredDamage = settings.get("damage").getAsDouble();
+            if (projectile instanceof AbstractArrow arrow) {
+                // Minecraft calculates arrow damage as velocity * baseDamage
+                // To get the desired final damage, we divide by the speed (velocity magnitude)
+                double baseDamage = desiredDamage / (double) speed;
+                arrow.setBaseDamage(baseDamage);
+            }
+        }
         if (serverLevel.addFreshEntity(projectile)) {
             playAttackAnimation();
         }

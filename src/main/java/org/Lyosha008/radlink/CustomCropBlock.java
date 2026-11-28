@@ -53,6 +53,7 @@ public class CustomCropBlock extends CropBlock {
         return stages - 1;
     }
 
+    @SuppressWarnings("deprecation")
     @Override
     protected Item getBaseSeedId() {
         return BuiltInRegistries.ITEM.get(new ResourceLocation(Radlink.MOD_ID, id));
@@ -117,10 +118,12 @@ public class CustomCropBlock extends CropBlock {
             && hasSufficientLight(level, rootPos) && isValidPlantingBlock(level, rootPos.below());
     }
 
+    @SuppressWarnings("deprecation")
     private boolean isValidPlantingBlock(LevelReader level, BlockPos soilPos) {
-        return plantOn.equals(ForgeRegistries.BLOCKS.getKey(level.getBlockState(soilPos).getBlock()));
+        return plantOn.equals(BuiltInRegistries.BLOCK.getKey(level.getBlockState(soilPos).getBlock()));
     }
 
+    @SuppressWarnings("deprecation")
     @Override
     public void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean moving) {
         super.onRemove(state, level, pos, newState, moving);

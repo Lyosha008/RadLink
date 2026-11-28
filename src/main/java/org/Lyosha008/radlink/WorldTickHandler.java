@@ -2,15 +2,14 @@ package org.Lyosha008.radlink;
 
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.LightningBolt;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.server.ServerLifecycleHooks;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
-
-// Наши новые импорты для телепорта
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerPlayer;
@@ -25,12 +24,14 @@ public class WorldTickHandler {
 
     private static int normalTickCounter = 0;
     private static int superTickCounter = 0;
+    private static int ultraTickCounter = 0;
+    private static int ultimateTickCounter = 0;
 
     @SubscribeEvent
-    public static void onEntityJoin(net.minecraftforge.event.entity.EntityJoinLevelEvent event) {
+    public static void onEntityJoin(EntityJoinLevelEvent event) {
         if (event.getLevel().isClientSide()) return;
 
-        if (event.getEntity() instanceof net.minecraft.world.entity.LightningBolt lightning) {
+        if (event.getEntity() instanceof LightningBolt lightning) {
             ServerLevel level = (ServerLevel) event.getLevel();
 
             Path worldRoot = Radlink.resolveWorldDataDir();
@@ -38,8 +39,8 @@ public class WorldTickHandler {
 
             List<CustomDefinitions.CustomScriptDefinition> scripts = CustomDefinitions.loadScripts(worldRoot);
             for (CustomDefinitions.CustomScriptDefinition script : scripts) {
-                if (script.isSuper() && !isTimeScript(script)) {
-                    ScriptEngine.processWorldTick(level, script);
+                if (script.getSuperLevel() > 0 && !isTimeScript(script)) {
+                    ScriptEngine.processWorldTick(level, script, false);
                 }
             }
         }
@@ -51,41 +52,62 @@ public class WorldTickHandler {
 
         MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
         if (server != null) {
-            // Вызываем тикер телепорта каждую секунду без привязки к твоим скриптам
             tickTeleportQueue(server);
+            ScriptEngine.PathMoveQueue.tick();
+            for (ServerLevel srvLevel : server.getAllLevels()) {
+                ScriptEngine.processPendingActionQueues(srvLevel);
+            }
         }
 
-        // ТВОЙ ОРИГИНАЛЬНЫЙ КОД НИЖЕ (БЕЗ ИЗМЕНЕНИЙ)
         normalTickCounter++;
         superTickCounter++;
+        ultraTickCounter++;
+        ultimateTickCounter++;
 
         boolean runNormal = normalTickCounter >= 20;
-        boolean runSuper = superTickCounter >= 10;
+        boolean runSuper = superTickCounter >= 1;
+        boolean runUltra = ultraTickCounter >= 2;
+        boolean runUltimate = ultimateTickCounter >= 3;
 
-        if (!runNormal && !runSuper) return;
+        if (!runNormal && !runSuper && !runUltra && !runUltimate) return;
 
         if (runNormal) normalTickCounter = 0;
         if (runSuper) superTickCounter = 0;
+        if (runUltra) ultraTickCounter = 0;
+        if (runUltimate) ultimateTickCounter = 0;
 
         if (server == null) return;
 
         Path worldRoot = Radlink.resolveWorldDataDir();
         if (worldRoot == null) return;
 
-        Path globalJsonPath = worldRoot.resolve("global.json");
-        if (!Files.exists(globalJsonPath)) return;
-
         try {
             List<CustomDefinitions.CustomScriptDefinition> scripts = CustomDefinitions.loadScripts(worldRoot);
-            if (scripts.isEmpty()) return;
+            List<CustomDefinitions.CustomScriptDefinition> customScripts = CustomDefinitions.loadCustomScripts(worldRoot);
+            
+            if (scripts.isEmpty() && customScripts.isEmpty()) return;
 
             for (ServerLevel level : server.getAllLevels()) {
-                for (CustomDefinitions.CustomScriptDefinition script : scripts) {
-                    for (CustomDefinitions.CustomScriptDefinition scriptDef : scripts) {
-                        boolean isSuper = scriptDef.isSuper();
-                        if ((isSuper && runSuper) || (!isSuper && runNormal)) {
-                            ScriptEngine.processWorldTick(level, scriptDef);
-                        }
+                for (CustomDefinitions.CustomScriptDefinition scriptDef : scripts) {
+                    int superLevel = scriptDef.getSuperLevel();
+                    boolean shouldRun = false;
+                    if (superLevel == 3 && runUltimate) shouldRun = true;
+                    else if (superLevel == 2 && runUltra) shouldRun = true;
+                    else if (superLevel == 1 && runSuper) shouldRun = true;
+                    else if (superLevel == 0 && runNormal) shouldRun = true;
+                    if (shouldRun) {
+                        ScriptEngine.processWorldTick(level, scriptDef, false);
+                    }
+                }
+                for (CustomDefinitions.CustomScriptDefinition scriptDef : customScripts) {
+                    int superLevel = scriptDef.getSuperLevel();
+                    boolean shouldRun = false;
+                    if (superLevel == 3 && runUltimate) shouldRun = true;
+                    else if (superLevel == 2 && runUltra) shouldRun = true;
+                    else if (superLevel == 1 && runSuper) shouldRun = true;
+                    else if (superLevel == 0 && runNormal) shouldRun = true;
+                    if (shouldRun) {
+                        ScriptEngine.processWorldTick(level, scriptDef, true);
                     }
                 }
             }
@@ -100,7 +122,6 @@ public class WorldTickHandler {
             && "time".equalsIgnoreCase(script.ifCondition().get("who").getAsString());
     }
 
-    // --- ЛОГИКА ОЧЕРЕДИ ТЕЛЕПОРТА (ПРОСТО ДОПИСАНА В КОНЕЦ КЛАССА) ---
     private static class ReturnData {
         UUID entityUUID;
         ResourceKey<Level> targetDimension;
@@ -108,7 +129,8 @@ public class WorldTickHandler {
         float yaw, pitch;
         int remainingTicks;
 
-        ReturnData(UUID uuid, ResourceKey<Level> dim, double x, double y, double z, float yaw, float pitch, int ticks) {
+        ReturnData(UUID uuid,ResourceKey<Level>dim,double x,double y,double z,float yaw,float pitch,
+                                                                                                    int ticks){
             this.entityUUID = uuid;
             this.targetDimension = dim;
             this.x = x;
@@ -122,7 +144,8 @@ public class WorldTickHandler {
 
     private static final List<ReturnData> teleportQueue = new ArrayList<>();
 
-    public static void scheduleReturn(UUID uuid, ResourceKey<Level> dim, double x, double y, double z, float yaw, float pitch, int ticks) {
+    public static void scheduleReturn(UUID uuid,ResourceKey<Level>dim,double x,double y,double z,float yaw,
+                                                                                                float pitch,int ticks) {
         teleportQueue.add(new ReturnData(uuid, dim, x, y, z, yaw, pitch, ticks));
     }
 
@@ -154,7 +177,8 @@ public class WorldTickHandler {
                     ServerLevel targetWorld = server.getLevel(data.targetDimension);
                     if (targetWorld != null) {
                         BlockPos pos = new BlockPos((int) data.x, (int) data.y, (int) data.z);
-                        targetWorld.setChunkForced(targetWorld.getChunkAt(pos).getPos().x, targetWorld.getChunkAt(pos).getPos().z, true);
+                        targetWorld.setChunkForced(targetWorld.getChunkAt(pos).getPos().x,targetWorld.getChunkAt(pos)
+                                                                                                      .getPos().z,true);
 
                         if (targetEntity instanceof ServerPlayer serverPlayer) {
                             serverPlayer.teleportTo(targetWorld, data.x, data.y, data.z, data.yaw, data.pitch);
@@ -165,7 +189,8 @@ public class WorldTickHandler {
                             targetEntity.moveTo(data.x, data.y, data.z, data.yaw, data.pitch);
                         }
 
-                        targetWorld.setChunkForced(targetWorld.getChunkAt(pos).getPos().x, targetWorld.getChunkAt(pos).getPos().z, false);
+                        targetWorld.setChunkForced(targetWorld.getChunkAt(pos).getPos().x,targetWorld.getChunkAt(pos)
+                                                                                                     .getPos().z,false);
                     }
                 }
                 iterator.remove();

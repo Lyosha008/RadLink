@@ -33,11 +33,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Mod.EventBusSubscriber(modid = Radlink.MOD_ID, bus = Mod.EventBusSubscriber.Bus.FORGE, value = Dist.CLIENT)
 public class ClientMenuHandler {
+    private static final String CUSTOM_BUTTON_HOVER_GROUP = "__radlink_hover_group";
     private static final List<ResourceLocation> animationFrames = new ArrayList<>();
     private static JsonObject buttonsConfig = null;
     private static JsonArray customButtonsJson = null;
@@ -45,8 +48,10 @@ public class ClientMenuHandler {
     private static long lastFrameTime = 0;
     private static int backgroundFps = 10;
     private static long frameDelayNanos = 100_000_000L;
+    private static double referenceGuiScale = 3.0;
     private static Path activeWorldDir = null;
     private static final Map<ResourceLocation, int[]> textureSizes = new HashMap<>();
+    private static final Set<ResourceLocation> dynamicTextures = new HashSet<>();
 
     @SubscribeEvent
     public static void onScreenInit(ScreenEvent.Init.Post event) {
@@ -64,6 +69,7 @@ public class ClientMenuHandler {
             } catch (Exception ignored) {}
 
             loadBackgroundFromWorldConfig();
+            double uiScale = getMenuUiScaleFactor(screen);
 
             if (buttonsConfig != null) {
                 for (var child : new ArrayList<>(screen.children())) {
@@ -81,10 +87,10 @@ public class ClientMenuHandler {
                             if (btnElement.isJsonObject()) {
                                 JsonObject cfg = btnElement.getAsJsonObject();
 
-                                int x = cfg.has("x") ? cfg.get("x").getAsInt() : widget.getX();
-                                int y = cfg.has("y") ? cfg.get("y").getAsInt() : widget.getY();
-                                int w = cfg.has("width") ? cfg.get("width").getAsInt() : widget.getWidth();
-                                int h = cfg.has("height") ? cfg.get("height").getAsInt() : widget.getHeight();
+                                int x = cfg.has("x") ? scaleMenuValue(cfg.get("x").getAsInt(), uiScale) : widget.getX();
+                                int y = cfg.has("y") ? scaleMenuValue(cfg.get("y").getAsInt(), uiScale) : widget.getY();
+                                int w = cfg.has("width") ? scaleMenuValue(cfg.get("width").getAsInt(), uiScale) : widget.getWidth();
+                                int h = cfg.has("height") ? scaleMenuValue(cfg.get("height").getAsInt(), uiScale) : widget.getHeight();
 
                                 widget.visible = false;
                                 widget.active = false;
@@ -202,21 +208,29 @@ public class ClientMenuHandler {
             }
 
             if (customButtonsJson != null) {
+                List<JsonObject> expandedCustomButtons = expandCustomButtonGroups(customButtonsJson);
+                Map<String, List<ButtonBounds>> customButtonHoverBounds = collectCustomButtonHoverBounds(
+                    expandedCustomButtons,
+                    uiScale
+                );
                 int customIndex = 0;
-                for (JsonElement element : customButtonsJson) {
-                    if (!element.isJsonObject()) continue;
-                    JsonObject btnObj = element.getAsJsonObject();
+                for (JsonObject btnObj : expandedCustomButtons) {
 
                     if (shouldHideButton(btnObj)) {
                         continue;
                     }
 
-                    String text = btnObj.has("text") ? btnObj.get("text").getAsString() : "Custom Button";
-                    int x = btnObj.has("x") ? btnObj.get("x").getAsInt() : 0;
-                    int y = btnObj.has("y") ? btnObj.get("y").getAsInt() : 0;
-                    int w = btnObj.has("width") ? btnObj.get("width").getAsInt() : 150;
-                    int h = btnObj.has("height") ? btnObj.get("height").getAsInt() : 20;
+                    String text = getCustomButtonText(btnObj);
+                    ButtonBounds bounds = getCustomButtonBounds(btnObj, text, uiScale);
+                    int x = bounds.x();
+                    int y = bounds.y();
+                    int w = bounds.width();
+                    int h = bounds.height();
                     String url = btnObj.has("url") ? btnObj.get("url").getAsString() : null;
+                    boolean textOnlyGroupLabel = isTextOnlyGroupLabel(btnObj);
+                    String hoverGroupId = btnObj.has(CUSTOM_BUTTON_HOVER_GROUP)
+                        ? btnObj.get(CUSTOM_BUTTON_HOVER_GROUP).getAsString()
+                        : null;
 
                     List<ResourceLocation> normalFrames = loadButtonFrames(btnObj, "frames", null, "custom_" + customIndex);
                     List<ResourceLocation>hoverFrames=loadButtonFrames(btnObj,"hover_frames","hoverFrames","custom_"+customIndex+"_hover");
@@ -261,7 +275,14 @@ public class ClientMenuHandler {
                                 RenderSystem.enableBlend();
                                 RenderSystem.defaultBlendFunc();
 
-                                ResourceLocation textureToDraw = pickFrame(finalNormalFrames, finalHoverFrames, this.isHoveredOrFocused(), buttonFps);
+                                boolean hovered = isCustomButtonHovered(
+                                    this.isHovered(),
+                                    hoverGroupId,
+                                    mouseX,
+                                    mouseY,
+                                    customButtonHoverBounds
+                                );
+                                ResourceLocation textureToDraw = pickFrame(finalNormalFrames, finalHoverFrames, hovered, buttonFps);
                                 if (textureToDraw != null) {
                                     graphics.blit(
                                         textureToDraw,
@@ -279,7 +300,7 @@ public class ClientMenuHandler {
                                         this.getMessage(),
                                         this.getX() + this.width / 2,
                                         this.getY() + (this.height - 8) / 2,
-                                        this.isHoveredOrFocused() ? 0xFFFF16 : 0xFFFFFF
+                                        hovered ? 0xFFFF16 : 0xFFFFFF
                                     );
                                 }
                             }
@@ -302,15 +323,32 @@ public class ClientMenuHandler {
                         event.addListener(new AbstractWidget(x, y, w, h, Component.literal(text)) {
                             @Override
                             public void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-                                int color = this.isHoveredOrFocused() ? 0xFFFF16 : 0xFFFFFF;
-
-                                graphics.drawCenteredString(
-                                    Minecraft.getInstance().font,
-                                    this.getMessage(),
-                                    this.getX() + this.width / 2,
-                                    this.getY() + (this.height - 8) / 2,
-                                    color
+                                boolean hovered = isCustomButtonHovered(
+                                    this.isHovered(),
+                                    hoverGroupId,
+                                    mouseX,
+                                    mouseY,
+                                    customButtonHoverBounds
                                 );
+                                int color = hovered ? 0xFFFF16 : 0xFFFFFF;
+
+                                if (textOnlyGroupLabel) {
+                                    graphics.drawString(
+                                        Minecraft.getInstance().font,
+                                        this.getMessage(),
+                                        this.getX(),
+                                        this.getY(),
+                                        color
+                                    );
+                                } else {
+                                    graphics.drawCenteredString(
+                                        Minecraft.getInstance().font,
+                                        this.getMessage(),
+                                        this.getX() + this.width / 2,
+                                        this.getY() + (this.height - 8) / 2,
+                                        color
+                                    );
+                                }
                             }
 
                             @Override public void onClick(double mouseX, double mouseY) {
@@ -338,6 +376,13 @@ public class ClientMenuHandler {
                 if (!RadlinkConfig.IS_MENU_CHANGE.get()) return;
             } catch (Exception ignored) { return; }
 
+            Minecraft minecraft = Minecraft.getInstance();
+            int currentWidth = minecraft.getWindow().getGuiScaledWidth();
+            int currentHeight = minecraft.getWindow().getGuiScaledHeight();
+            if (screen.width != currentWidth || screen.height != currentHeight) {
+                screen.resize(minecraft, currentWidth, currentHeight);
+            }
+
             if (animationFrames.isEmpty()) return;
 
             GuiGraphics graphics = event.getGuiGraphics();
@@ -357,12 +402,15 @@ public class ClientMenuHandler {
             RenderSystem.defaultBlendFunc();
             RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
 
+            int textureWidth = textureDefaultWidth(currentTexture);
+            int textureHeight = textureDefaultHeight(currentTexture);
             graphics.blit(
                 currentTexture,
                 0, 0,
-                0.0F, 0.0F,
                 screen.width, screen.height,
-                screen.width, screen.height
+                0.0F, 0.0F,
+                textureWidth, textureHeight,
+                textureWidth, textureHeight
             );
 
             for (GuiEventListener child : screen.children()) {
@@ -468,13 +516,46 @@ public class ClientMenuHandler {
     }
 
     private static int textureDefaultWidth(ResourceLocation texture) {
-        int[] size = texture == null ? null : textureSizes.get(texture);
+        int[] size = getTextureSize(texture);
         return size != null ? size[0] : 480;
     }
 
     private static int textureDefaultHeight(ResourceLocation texture) {
-        int[] size = texture == null ? null : textureSizes.get(texture);
+        int[] size = getTextureSize(texture);
         return size != null ? size[1] : 50;
+    }
+
+    private static int[] getTextureSize(ResourceLocation texture) {
+        if (texture == null) return null;
+        int[] size = textureSizes.get(texture);
+        if (size != null) return size;
+
+        try {
+            var resource = Minecraft.getInstance().getResourceManager().getResource(texture);
+            if (resource.isPresent()) {
+                try (InputStream inputStream = resource.get().open()) {
+                    NativeImage image = NativeImage.read(inputStream);
+                    size = new int[]{image.getWidth(), image.getHeight()};
+                    image.close();
+                    textureSizes.put(texture, size);
+                    return size;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private static double getMenuUiScaleFactor(TitleScreen screen) {
+        double referenceWidth = 1920.0 / referenceGuiScale;
+        double referenceHeight = 1080.0 / referenceGuiScale;
+        double widthScale = screen.width / referenceWidth;
+        double heightScale = screen.height / referenceHeight;
+        double scale = Math.min(widthScale, heightScale);
+        return scale > 0.0 && Double.isFinite(scale) ? scale : 1.0;
+    }
+
+    private static int scaleMenuValue(int value, double scale) {
+        return (int) Math.round(value * scale);
     }
 
     private static void parseButtonsConfig(JsonObject rootJson) {
@@ -530,7 +611,11 @@ public class ClientMenuHandler {
     }
 
     private static void loadBackgroundFromWorldConfig() {
+        releaseDynamicTextures();
         animationFrames.clear();
+        referenceGuiScale = 3.0;
+        buttonsConfig = null;
+        customButtonsJson = null;
         activeWorldDir = null;
         backgroundFps = 10;
         frameDelayNanos = 100_000_000L;
@@ -551,14 +636,6 @@ public class ClientMenuHandler {
                 Path sanitizedLocalWorld = StartupContentPack.getLocalWorldContentDirectory(gameDir, safeTargetName);
                 if (sanitizedLocalWorld != null && Files.isDirectory(sanitizedLocalWorld)) {
                     activeWorldDir = sanitizedLocalWorld;
-                }
-            }
-
-            if (activeWorldDir == null && StartupContentPack.isRemoteTargetSelected()) {
-                activeWorldDir = StartupContentPack.getDownloadedDirectory();
-                if (activeWorldDir == null) {
-                    System.err.println("[RadLink] Для сервера '" + configTarget + "' ещё нет загруженного контента.");
-                    return;
                 }
             }
 
@@ -597,6 +674,13 @@ public class ClientMenuHandler {
 
                 parseButtonsConfig(json);
 
+                if (json.has("referenceGuiScale")) {
+                    double configuredScale = json.get("referenceGuiScale").getAsDouble();
+                    if (Double.isFinite(configuredScale) && configuredScale > 0.0) {
+                        referenceGuiScale = configuredScale;
+                    }
+                }
+
                 if (json.has("fps")) {
                     backgroundFps = Math.max(1, json.get("fps").getAsInt());
                     frameDelayNanos = Math.max(1L, 1_000_000_000L / backgroundFps);
@@ -619,6 +703,144 @@ public class ClientMenuHandler {
         } else {
             System.err.println("[RadLink] Файл menu_background.json не найден по пути: " + menuJsonFile.toAbsolutePath());
         }
+    }
+
+    public static void reloadCustomGuis() {
+        releaseDynamicTextures();
+        animationFrames.clear();
+        buttonsConfig = null;
+        customButtonsJson = null;
+        activeWorldDir = null;
+        currentFrameIndex = 0;
+        lastFrameTime = 0;
+        referenceGuiScale = 3.0;
+        backgroundFps = 10;
+        frameDelayNanos = 100_000_000L;
+    }
+
+    private static List<JsonObject> expandCustomButtonGroups(JsonArray buttons) {
+        List<JsonObject> expanded = new ArrayList<>();
+        int groupIndex = 0;
+        for (JsonElement element : buttons) {
+            if (!element.isJsonObject()) continue;
+            JsonObject button = element.getAsJsonObject();
+            if (!button.has("unite") || !button.get("unite").isJsonArray()) {
+                expanded.add(button);
+                continue;
+            }
+
+            JsonArray parts = button.getAsJsonArray("unite");
+            String hoverGroupId = "group_" + groupIndex++;
+            JsonElement groupUrl = button.get("url");
+            if (groupUrl == null) {
+                for (JsonElement part : parts) {
+                    if (part.isJsonObject() && part.getAsJsonObject().has("url")) {
+                        groupUrl = part.getAsJsonObject().get("url");
+                        break;
+                    }
+                }
+            }
+
+            for (JsonElement part : parts) {
+                if (!part.isJsonObject()) continue;
+                JsonObject partObject = part.getAsJsonObject();
+                if (!partObject.has("text")) continue;
+
+                JsonObject expandedButton = new JsonObject();
+                for (Map.Entry<String, JsonElement> entry : button.entrySet()) {
+                    if (!"unite".equals(entry.getKey()) && !"url".equals(entry.getKey())) {
+                        expandedButton.add(entry.getKey(), entry.getValue().deepCopy());
+                    }
+                }
+                for (Map.Entry<String, JsonElement> entry : partObject.entrySet()) {
+                    if (!"url".equals(entry.getKey())) {
+                        expandedButton.add(entry.getKey(), entry.getValue().deepCopy());
+                    }
+                }
+                JsonElement partUrl = partObject.has("url") ? partObject.get("url") : groupUrl;
+                if (partUrl != null) expandedButton.add("url", partUrl.deepCopy());
+                expandedButton.addProperty(CUSTOM_BUTTON_HOVER_GROUP, hoverGroupId);
+                expanded.add(expandedButton);
+            }
+        }
+        return expanded;
+    }
+
+    private static Map<String, List<ButtonBounds>> collectCustomButtonHoverBounds(
+        List<JsonObject> buttons,
+        double uiScale
+    ) {
+        Map<String, List<ButtonBounds>> boundsByGroup = new HashMap<>();
+        for (JsonObject button : buttons) {
+            if (!button.has(CUSTOM_BUTTON_HOVER_GROUP) || shouldHideButton(button)) continue;
+
+            String groupId = button.get(CUSTOM_BUTTON_HOVER_GROUP).getAsString();
+            ButtonBounds bounds = getCustomButtonBounds(button, getCustomButtonText(button), uiScale);
+            boundsByGroup.computeIfAbsent(groupId, ignored -> new ArrayList<>())
+                .add(bounds);
+        }
+        return boundsByGroup;
+    }
+
+    private static String getCustomButtonText(JsonObject button) {
+        return button.has("text")
+            ? TextJoiner.join(button.get("text"), part -> ClientTextResolver.resolve(part, Minecraft.getInstance().player))
+            : "Custom Button";
+    }
+
+    private static ButtonBounds getCustomButtonBounds(JsonObject button, String text, double uiScale) {
+        int configuredX = button.has("x") ? button.get("x").getAsInt() : 0;
+        int x = scaleMenuValue(configuredX, uiScale);
+        int y = button.has("y") ? scaleMenuValue(button.get("y").getAsInt(), uiScale) : 0;
+        int width = button.has("width")
+            ? scaleMenuValue(button.get("width").getAsInt(), uiScale)
+            : scaleMenuValue(150, uiScale);
+        int height = button.has("height")
+            ? scaleMenuValue(button.get("height").getAsInt(), uiScale)
+            : scaleMenuValue(20, uiScale);
+
+        if (isTextOnlyGroupLabel(button)) {
+            width = Math.max(Minecraft.getInstance().font.width(text), 1);
+        }
+
+        return new ButtonBounds(x, y, width, height);
+    }
+
+    private static boolean isTextOnlyGroupLabel(JsonObject button) {
+        return button.has(CUSTOM_BUTTON_HOVER_GROUP)
+            && !button.has("width")
+            && !button.has("texture")
+            && !button.has("frames")
+            && !button.has("hover_frames")
+            && !button.has("hoverFrames");
+    }
+
+    private static boolean isCustomButtonHovered(
+        boolean hovered,
+        String groupId,
+        int mouseX,
+        int mouseY,
+        Map<String, List<ButtonBounds>> boundsByGroup
+    ) {
+        if (hovered || groupId == null) return hovered;
+        List<ButtonBounds> groupBounds = boundsByGroup.get(groupId);
+        if (groupBounds == null) return false;
+        return groupBounds.stream().anyMatch(bounds -> bounds.contains(mouseX, mouseY));
+    }
+
+    private record ButtonBounds(int x, int y, int width, int height) {
+        private boolean contains(int mouseX, int mouseY) {
+            return mouseX >= x && mouseX < x + width && mouseY >= y && mouseY < y + height;
+        }
+    }
+
+    private static void releaseDynamicTextures() {
+        Minecraft minecraft = Minecraft.getInstance();
+        for (ResourceLocation texture : dynamicTextures) {
+            minecraft.getTextureManager().release(texture);
+        }
+        dynamicTextures.clear();
+        textureSizes.clear();
     }
 
     private static ResourceLocation registerOrGetTexture(Path worldDir, String textureStr, String uniqueKey) {
@@ -650,6 +872,7 @@ public class ClientMenuHandler {
                     DynamicTexture dynamicTexture = new DynamicTexture(nativeImage);
                     System.out.println("[RadLink] Загружена динамическая текстура: " + imagePath.toAbsolutePath());
                     ResourceLocation registered = Minecraft.getInstance().getTextureManager().register("radlink_dynamic_" + uniqueKey, dynamicTexture);
+                    dynamicTextures.add(registered);
                     textureSizes.put(registered, new int[]{imageWidth, imageHeight});
                     return registered;
                 } catch (Exception e) {

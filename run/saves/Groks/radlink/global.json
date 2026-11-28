@@ -295,5 +295,45 @@
         "say": "Warning! A sharp deterioration in air quality is expected in the next 24 hours. Wearing respiratory protection is recommended."
       }
     ]
+  },
+  {
+    "if": {
+      "who": "area",
+      "min_x": -10,
+      "min_y": 60,
+      "min_z": -10,
+      "max_x": 10,
+      "max_y": 80,
+      "max_z": 10,
+      "entity": "player"
+    },
+    "then": {
+      "on_enter": [
+        { "say": { "text": "You entered the danger zone!" } },
+        { "effect": { "add": "speed", "duration": 100 } }
+      ],
+      "on_leave": [
+        { "say": { "text": "You left the danger zone." } },
+        { "effect": { "remove": "speed" } }
+      ]
+    }
+  },
+  {
+    "if": {
+      "super": 3,
+      "who": "entity",
+      "entity": { "==": "player" },
+      "keyPress": "altGr"
+    },
+    "then": [
+      { "say": "Key is pressed!" }
+    ]
+  },
+  {
+    "id": "opened_anvil",
+    "if": { "who": "open_gui_anvil" },
+    "then": [
+      { "say": { "text": "${player} opened an anvil." } }
+    ]
   }
 ]

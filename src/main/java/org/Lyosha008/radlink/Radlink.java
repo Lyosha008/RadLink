@@ -66,6 +66,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.stream.Stream;
@@ -81,7 +82,9 @@ public class Radlink {
     public static final DeferredRegister<MobEffect> MOB_EFFECTS = DeferredRegister.create(ForgeRegistries.MOB_EFFECTS, MOD_ID);
 
     private static final List<RegistryObject<Item>> CUSTOM_ITEMS = new ArrayList<>();
+    private static final List<RegistryObject<Item>> CUSTOM_NAMESPACED_ITEMS = new ArrayList<>();
     private static final List<RegistryObject<Block>> CUSTOM_BLOCKS = new ArrayList<>();
+    private static final Map<String, DeferredRegister<Item>> NAMESPACED_ITEM_REGISTERS = new LinkedHashMap<>();
 
     public static final RegistryObject<CreativeModeTab> RADLINK_TAB = CREATIVE_MODE_TABS.register("radlink_tab",
         () -> CreativeModeTab.builder()
@@ -98,6 +101,9 @@ public class Radlink {
                 }
 
                 for (RegistryObject<Item> itemReg : ITEMS.getEntries()) {
+                    output.accept(itemReg.get());
+                }
+                for (RegistryObject<Item> itemReg : CUSTOM_NAMESPACED_ITEMS) {
                     output.accept(itemReg.get());
                 }
             })
@@ -117,11 +123,16 @@ public class Radlink {
 
         BLOCKS.register(modEventBus);
         ITEMS.register(modEventBus);
+        for (DeferredRegister<Item> itemRegister : NAMESPACED_ITEM_REGISTERS.values()) {
+            itemRegister.register(modEventBus);
+        }
         CREATIVE_MODE_TABS.register(modEventBus);
         MOB_EFFECTS.register(modEventBus);
         CustomMobRegistry.ENTITY_TYPES.register(modEventBus);
 
         MinecraftForge.EVENT_BUS.register(new WorldTickHandler());
+        PlayerPrivilegeHandler.loadPrivileges();
+        LOGGER.info("[RadLink] Loaded {} player privilege entries.", PlayerPrivilegeHandler.getPlayerCount());
         MinecraftForge.EVENT_BUS.addListener((ProjectileImpactEvent event) -> {
             if (event.getProjectile() instanceof FishingHook
                 && event.getRayTraceResult() instanceof EntityHitResult hit
@@ -140,24 +151,36 @@ public class Radlink {
 
     private void registerCustomContent() {
         Path startupContentDir = StartupContentPack.getDownloadedDirectory();
-        Path worldDataDir = startupContentDir != null
-            ? startupContentDir
-            : StartupContentPack.isRemoteTargetSelected() ? null : resolveWorldDataDir();
-        LOGGER.info("[RadLink] Custom content source selected: {}",
-            worldDataDir == null ? "<none>" : worldDataDir.toAbsolutePath());
-        if (!StartupContentPack.isRemoteTargetSelected()) {
+        Path worldDataDir = StartupContentPack.isRemoteTargetSelected() && startupContentDir == null
+            ? null : resolveWorldDataDir();
+        Path cacheDir = startupContentDir;
+        LOGGER.info("[RadLink] Custom content source selected: world={}, cache={}",
+            worldDataDir == null ? "<none>" : worldDataDir.toAbsolutePath(),
+            cacheDir == null ? "<none>" : cacheDir.toAbsolutePath());
+        if (worldDataDir != null) {
             ensureWorldAssets(worldDataDir);
         }
 
-        List<CustomDefinitions.CustomItemDefinition> itemDefinitions = CustomDefinitions.loadItems(worldDataDir);
+        List<CustomDefinitions.CustomItemDefinition> itemDefinitions = loadMergedItems(worldDataDir, cacheDir);
         LOGGER.info("[RadLink] Loaded {} item definitions.", itemDefinitions.size());
         for (CustomDefinitions.CustomItemDefinition itemDefinition : itemDefinitions) {
-            String itemId = sanitizeId(itemDefinition.id());
-            LOGGER.info("[RadLink] Registering item radlink:{}.", itemId);
-            CUSTOM_ITEMS.add(ITEMS.register(itemId, () -> createCustomItem(itemId, itemDefinition)));
+            ResourceLocation itemId = normalizeItemId(itemDefinition.id());
+            LOGGER.info("[RadLink] Registering item {}.", itemId);
+            if (MOD_ID.equals(itemId.getNamespace())) {
+                CUSTOM_ITEMS.add(ITEMS.register(itemId.getPath(), () -> createCustomItem(itemId.toString(), itemDefinition)));
+            } else {
+                DeferredRegister<Item> itemRegister = NAMESPACED_ITEM_REGISTERS.computeIfAbsent(
+                    itemId.getNamespace(), namespace -> DeferredRegister.create(ForgeRegistries.ITEMS, namespace)
+                );
+                RegistryObject<Item> registeredItem = itemRegister.register(
+                    itemId.getPath(), () -> createCustomItem(itemId.toString(), itemDefinition)
+                );
+                CUSTOM_ITEMS.add(registeredItem);
+                CUSTOM_NAMESPACED_ITEMS.add(registeredItem);
+            }
         }
 
-        List<CustomDefinitions.CustomArmorDefinition> armorDefinitions = CustomDefinitions.loadArmors(worldDataDir);
+        List<CustomDefinitions.CustomArmorDefinition> armorDefinitions = loadMergedArmors(worldDataDir, cacheDir);
         LOGGER.info("[RadLink] Loaded {} armor definitions.", armorDefinitions.size());
         for (CustomDefinitions.CustomArmorDefinition armorDef : armorDefinitions) {
             String armorId = sanitizeId(armorDef.id());
@@ -174,7 +197,7 @@ public class Radlink {
             }
         }
 
-        List<CustomDefinitions.CustomBlockDefinition> blockDefinitions = CustomDefinitions.loadBlocks(worldDataDir);
+        List<CustomDefinitions.CustomBlockDefinition> blockDefinitions = loadMergedBlocks(worldDataDir, cacheDir);
         LOGGER.info("[RadLink] Loaded {} block definitions.", blockDefinitions.size());
         for (CustomDefinitions.CustomBlockDefinition blockDefinition : blockDefinitions) {
             String blockId = sanitizeId(blockDefinition.id());
@@ -237,11 +260,11 @@ public class Radlink {
                     : new CustomBlockItem(block.get(), blockId, blockDefinition.name(), blockDefinition.maxStackSize()));
         }
 
-        List<CustomDefinitions.CustomMobDefinition> mobDefinitions = CustomDefinitions.loadMobs(worldDataDir);
+        List<CustomDefinitions.CustomMobDefinition> mobDefinitions = loadMergedMobs(worldDataDir, cacheDir);
         LOGGER.info("[RadLink] Loaded {} custom mob definitions.", mobDefinitions.size());
         CustomMobRegistry.registerDefinitions(worldDataDir, mobDefinitions);
 
-        List<CustomDefinitions.CustomEffectDefinition> effectDefinitions = CustomDefinitions.loadEffects(worldDataDir);
+        List<CustomDefinitions.CustomEffectDefinition> effectDefinitions = loadMergedEffects(worldDataDir, cacheDir);
         LOGGER.info("[RadLink] Loaded {} effect definitions.", effectDefinitions.size());
         for (CustomDefinitions.CustomEffectDefinition effectDef : effectDefinitions) {
             String effectId = sanitizeId(effectDef.id());
@@ -261,6 +284,116 @@ public class Radlink {
 
             MOB_EFFECTS.register(effectId, () -> new CustomMobEffect(category, finalColor));
         }
+    }
+
+    private static List<CustomDefinitions.CustomItemDefinition> loadMergedItems(Path worldDir, Path cacheDir) {
+        List<CustomDefinitions.CustomItemDefinition> items = new ArrayList<>();
+        if (cacheDir != null) {
+            items.addAll(CustomDefinitions.loadItems(cacheDir));
+        }
+        if (worldDir != null) {
+            Map<String, CustomDefinitions.CustomItemDefinition> worldMap = new LinkedHashMap<>();
+            for (CustomDefinitions.CustomItemDefinition item : CustomDefinitions.loadItems(worldDir)) {
+                worldMap.put(normalizeItemId(item.id()).toString(), item);
+            }
+            List<CustomDefinitions.CustomItemDefinition> filtered = new ArrayList<>();
+            for (CustomDefinitions.CustomItemDefinition item : items) {
+                if (!worldMap.containsKey(normalizeItemId(item.id()).toString())) {
+                    filtered.add(item);
+                }
+            }
+            filtered.addAll(worldMap.values());
+            return filtered;
+        }
+        return items;
+    }
+
+    private static List<CustomDefinitions.CustomArmorDefinition> loadMergedArmors(Path worldDir, Path cacheDir) {
+        List<CustomDefinitions.CustomArmorDefinition> armors = new ArrayList<>();
+        if (cacheDir != null) {
+            armors.addAll(CustomDefinitions.loadArmors(cacheDir));
+        }
+        if (worldDir != null) {
+            Map<String, CustomDefinitions.CustomArmorDefinition> worldMap = new LinkedHashMap<>();
+            for (CustomDefinitions.CustomArmorDefinition a : CustomDefinitions.loadArmors(worldDir)) {
+                worldMap.put(sanitizeId(a.id()), a);
+            }
+            List<CustomDefinitions.CustomArmorDefinition> filtered = new ArrayList<>();
+            for (CustomDefinitions.CustomArmorDefinition a : armors) {
+                if (!worldMap.containsKey(sanitizeId(a.id()))) {
+                    filtered.add(a);
+                }
+            }
+            filtered.addAll(worldMap.values());
+            return filtered;
+        }
+        return armors;
+    }
+
+    private static List<CustomDefinitions.CustomBlockDefinition> loadMergedBlocks(Path worldDir, Path cacheDir) {
+        List<CustomDefinitions.CustomBlockDefinition> blocks = new ArrayList<>();
+        if (cacheDir != null) {
+            blocks.addAll(CustomDefinitions.loadBlocks(cacheDir));
+        }
+        if (worldDir != null) {
+            Map<String, CustomDefinitions.CustomBlockDefinition> worldMap = new LinkedHashMap<>();
+            for (CustomDefinitions.CustomBlockDefinition b : CustomDefinitions.loadBlocks(worldDir)) {
+                worldMap.put(sanitizeId(b.id()), b);
+            }
+            List<CustomDefinitions.CustomBlockDefinition> filtered = new ArrayList<>();
+            for (CustomDefinitions.CustomBlockDefinition b : blocks) {
+                if (!worldMap.containsKey(sanitizeId(b.id()))) {
+                    filtered.add(b);
+                }
+            }
+            filtered.addAll(worldMap.values());
+            return filtered;
+        }
+        return blocks;
+    }
+
+    private static List<CustomDefinitions.CustomMobDefinition> loadMergedMobs(Path worldDir, Path cacheDir) {
+        List<CustomDefinitions.CustomMobDefinition> mobs = new ArrayList<>();
+        if (cacheDir != null) {
+            mobs.addAll(CustomDefinitions.loadMobs(cacheDir));
+        }
+        if (worldDir != null) {
+            Map<String, CustomDefinitions.CustomMobDefinition> worldMap = new LinkedHashMap<>();
+            for (CustomDefinitions.CustomMobDefinition m : CustomDefinitions.loadMobs(worldDir)) {
+                worldMap.put(sanitizeId(m.id), m);
+            }
+            List<CustomDefinitions.CustomMobDefinition> filtered = new ArrayList<>();
+            for (CustomDefinitions.CustomMobDefinition m : mobs) {
+                if (!worldMap.containsKey(sanitizeId(m.id))) {
+                    filtered.add(m);
+                }
+            }
+            filtered.addAll(worldMap.values());
+            return filtered;
+        }
+        return mobs;
+    }
+
+    private static List<CustomDefinitions.CustomEffectDefinition> loadMergedEffects(Path worldDir, Path cacheDir) {
+        List<CustomDefinitions.CustomEffectDefinition> effects = new ArrayList<>();
+        if (cacheDir != null) {
+            effects.addAll(CustomDefinitions.loadEffects(cacheDir));
+        }
+        if (worldDir != null) {
+            Map<String, CustomDefinitions.CustomEffectDefinition> worldMap = new LinkedHashMap<>();
+            for (CustomDefinitions.CustomEffectDefinition e : CustomDefinitions.loadEffects(worldDir)) {
+                worldMap.put(sanitizeId(e.id()), e);
+            }
+            List<CustomDefinitions.CustomEffectDefinition> filtered = new ArrayList<>();
+            for (CustomDefinitions.CustomEffectDefinition e : effects) {
+                if (!worldMap.containsKey(sanitizeId(e.id()))) {
+                    filtered.add(e);
+                }
+            }
+            filtered.addAll(worldMap.values());
+            return filtered;
+        }
+        return effects;
     }
 
     public static void saveWorldVariables(Map<String, Object> vars) {
@@ -334,9 +467,9 @@ public class Radlink {
         Path worldDataDir = resolveWorldDataDir();
         if (worldDataDir == null) return null;
 
-        String cleanId = elementId.contains(":") ? elementId.substring(elementId.indexOf(":") + 1) : elementId;
+        ResourceLocation normalizedElementId = normalizeItemId(elementId);
         for (CustomDefinitions.CustomItemDefinition item : CustomDefinitions.loadItems(worldDataDir)) {
-            if (item.id() != null && (cleanId.equalsIgnoreCase(item.id()) || elementId.equalsIgnoreCase(item.id()))) {
+            if (item.id() != null && normalizedElementId.equals(normalizeItemId(item.id()))) {
                 if (item.trigger() == null) {
                     return null;
                 }
@@ -365,19 +498,34 @@ public class Radlink {
             return currentServer.getWorldPath(LevelResource.ROOT).resolve("radlink");
         }
 
+        Path gameDir = FMLPaths.GAMEDIR.get();
+
         if (net.minecraftforge.fml.loading.FMLEnvironment.dist == net.minecraftforge.api.distmarker.Dist.CLIENT) {
-            Path startupContentDir = StartupContentPack.getDownloadedDirectory();
-            if (startupContentDir != null) {
-                return startupContentDir;
-            }
             if (StartupContentPack.isRemoteTargetSelected()) {
-                return null;
+                Path savesDir = gameDir.resolve("saves");
+                if (Files.isDirectory(savesDir)) {
+                    try (Stream<Path> worlds = Files.list(savesDir)) {
+                        Path best = worlds.filter(Files::isDirectory)
+                            .map(world -> world.resolve("radlink"))
+                            .max(Comparator.comparingLong(path -> {
+                                try {
+                                    return Files.exists(path) ? Files.getLastModifiedTime(path).toMillis() : 0L;
+                                } catch (IOException e) {
+                                    return 0L;
+                                }
+                            }))
+                            .orElse(null);
+                        if (best != null && Files.exists(best)) {
+                            return best;
+                        }
+                    } catch (IOException ignored) {
+                    }
+                }
+                return gameDir.resolve("saves").resolve("world").resolve("radlink");
             }
         } else {
             return resolveDedicatedServerWorldDataDir();
         }
-
-        Path gameDir = FMLPaths.GAMEDIR.get();
         Path savesDir = gameDir.resolve("saves");
         if (Files.isDirectory(savesDir)) {
             try (Stream<Path> worlds = Files.list(savesDir)) {
@@ -476,17 +624,25 @@ public class Radlink {
             }
 
             for (CustomDefinitions.CustomItemDefinition item : CustomDefinitions.loadItems(worldRoot)) {
-                String itemId = sanitizeId(item.id());
-                Path modelPath = itemModelsDir.resolve(itemId + ".json");
+                ResourceLocation itemLocation = normalizeItemId(item.id());
+                String itemId = itemLocation.getPath();
+                Path itemNamespaceDir = worldRoot.resolve("assets").resolve(itemLocation.getNamespace());
+                Path itemModelsPath = itemNamespaceDir.resolve("models").resolve("item");
+                Path itemTexturesPath = itemNamespaceDir.resolve("textures").resolve("item");
+                Files.createDirectories(itemModelsPath);
+                Files.createDirectories(itemTexturesPath);
+                Path modelPath = itemModelsPath.resolve(itemId + ".json");
                 if (Files.notExists(modelPath)) {
                     if ((item.texture() == null || item.texture().isBlank())
-                        && Files.notExists(texturesItemDir.resolve(itemId + ".png"))) {
+                        && Files.notExists(itemTexturesPath.resolve(itemId + ".png"))) {
                         LOGGER.warn("[RadLink] No texture file for item '{}'; generated model will use minecraft:item/diamond. Expected {}.",
-                            itemId, texturesItemDir.resolve(itemId + ".png").toAbsolutePath());
+                            itemLocation, itemTexturesPath.resolve(itemId + ".png").toAbsolutePath());
                     }
                     String textureRef = item.texture() != null && !item.texture().isBlank()
                         ? item.texture()
-                        : (Files.exists(texturesItemDir.resolve(itemId + ".png")) ? "radlink:item/" + itemId : "minecraft:item/diamond");
+                        : (Files.exists(itemTexturesPath.resolve(itemId + ".png"))
+                            ? itemLocation.getNamespace() + ":item/" + itemId
+                            : "minecraft:item/diamond");
                     Files.writeString(modelPath,
                         "{\n  \"parent\": \"minecraft:item/generated\",\n  \"textures\": {\n    \"layer0\": \"" + textureRef + "\"\n  }\n}\n",
                         StandardCharsets.UTF_8);
@@ -523,57 +679,15 @@ public class Radlink {
 
             for (CustomDefinitions.CustomBlockDefinition block : CustomDefinitions.loadBlocks(worldRoot)) {
                 String blockId = sanitizeId(block.id());
-
-                Path blockModelFile = blockModelsDir.resolve(blockId + ".json");
-                Path itemModelFile = itemModelsDir.resolve(blockId + ".json");
-                Path blockStateFile = blockStatesDir.resolve(blockId + ".json");
-
                 boolean isDirectional = block.directional();
                 if (block.isCrop()) {
                     int stages = block.cropStages();
-                    int partCount = block.cropWidth() * block.cropHeight() * block.cropDepth();
                     for (int age = 0; age < stages; age++) {
                         Path stageTexture = texturesBlockDir.resolve(blockId + "_stage" + age + ".png");
                         if (Files.notExists(stageTexture)) {
                             LOGGER.warn("[RadLink] Missing crop stage texture for '{}': {}",
                                 blockId, stageTexture.toAbsolutePath());
                         }
-                        for (int part = 0; part < partCount; part++) {
-                            String modelId = blockId + "_stage" + age + (partCount == 1 ? "" : "_part" + part);
-                            Path stageModel = blockModelsDir.resolve(modelId + ".json");
-                            if (isGeneratedCropModel(stageModel, blockId)) {
-                                Files.writeString(stageModel,
-                                    "{\n  \"parent\": \"minecraft:block/crop\",\n  \"render_type\": \"cutout\",\n"
-                                        + "  \"textures\": {\n    \"crop\": \"radlink:block/"
-                                        + blockId + "_stage" + age + "\"\n  }\n}\n",
-                                    StandardCharsets.UTF_8);
-                            }
-                        }
-                    }
-                    if (Files.notExists(itemModelFile)) {
-                        Files.writeString(itemModelFile,
-                            "{\n  \"parent\": \"minecraft:item/generated\",\n  \"textures\": {\n    \"layer0\": \"radlink:block/"
-                                + blockId + "_stage0\"\n  }\n}\n",
-                            StandardCharsets.UTF_8);
-                    }
-                    if (isGeneratedCropBlockstate(blockStateFile, blockId)) {
-                        StringBuilder variants = new StringBuilder("{\n  \"variants\": {\n");
-                        boolean firstVariant = true;
-                        for (int age = 0; age < stages; age++) {
-                            for (int part = 0; part < partCount; part++) {
-                                if (!firstVariant) {
-                                    variants.append(",\n");
-                                }
-                                String modelId = blockId + "_stage" + age
-                                    + (partCount == 1 ? "" : "_part" + part);
-                                variants.append("    \"age=").append(age).append(",part=").append(part)
-                                    .append("\": { \"model\": \"radlink:block/").append(modelId).append("\" }");
-                                firstVariant = false;
-                            }
-                        }
-                        variants.append('\n');
-                        variants.append("  }\n}\n");
-                        Files.writeString(blockStateFile, variants.toString(), StandardCharsets.UTF_8);
                     }
                 } else if (isDirectional) {
                     for (String suffix : List.of("_front", "_back", "_side", "_top")) {
@@ -586,56 +700,6 @@ public class Radlink {
                 } else if (Files.notExists(texturesBlockDir.resolve(blockId + ".png"))) {
                     LOGGER.warn("[RadLink] No texture file for block '{}'; generated model will use minecraft:block/diamond_block. Expected {}.",
                         blockId, texturesBlockDir.resolve(blockId + ".png").toAbsolutePath());
-                }
-
-                if (!block.isCrop() && Files.notExists(blockModelFile)) {
-                    if (isDirectional) {
-                        String modelJson = "{\n" +
-                            "  \"parent\": \"minecraft:block/cube\",\n" +
-                            "  \"textures\": {\n" +
-                            "    \"particle\": \"radlink:block/" + blockId + "_front\",\n" +
-                            "    \"north\": \"radlink:block/" + blockId + "_front\",\n" +
-                            "    \"south\": \"radlink:block/" + blockId + "_back\",\n" +
-                            "    \"east\": \"radlink:block/" + blockId + "_side\",\n" +
-                            "    \"west\": \"radlink:block/" + blockId + "_side\",\n" +
-                            "    \"up\": \"radlink:block/" + blockId + "_top\",\n" +
-                            "    \"down\": \"radlink:block/" + blockId + "_top\"\n" +
-                            "  }\n" +
-                            "}\n";
-                        Files.writeString(blockModelFile, modelJson, StandardCharsets.UTF_8);
-                    } else {
-                        String textureRef = Files.exists(texturesBlockDir.resolve(blockId + ".png"))
-                            ? "radlink:block/" + blockId
-                            : "minecraft:block/diamond_block";
-
-                        Files.writeString(blockModelFile,
-                            "{\n  \"parent\": \"minecraft:block/cube_all\",\n  \"textures\": {\n    \"all\": \"" + textureRef + "\"\n  }\n}\n",
-                            StandardCharsets.UTF_8);
-                    }
-                }
-
-                if (!block.isCrop() && Files.notExists(itemModelFile)) {
-                    Files.writeString(itemModelFile,
-                        "{\n  \"parent\": \"radlink:block/" + blockId + "\"\n}\n",
-                        StandardCharsets.UTF_8);
-                }
-
-                if (!block.isCrop() && Files.notExists(blockStateFile)) {
-                    if (isDirectional) {
-                        String blockstateJson = "{\n" +
-                            "  \"variants\": {\n" +
-                            "    \"facing=north\": { \"model\": \"radlink:block/" + blockId + "\" },\n" +
-                            "    \"facing=south\": { \"model\": \"radlink:block/" + blockId + "\", \"y\": 180 },\n" +
-                            "    \"facing=west\":  { \"model\": \"radlink:block/" + blockId + "\", \"y\": 270 },\n" +
-                            "    \"facing=east\":  { \"model\": \"radlink:block/" + blockId + "\", \"y\": 90 }\n" +
-                            "  }\n" +
-                            "}\n";
-                        Files.writeString(blockStateFile, blockstateJson, StandardCharsets.UTF_8);
-                    } else {
-                        Files.writeString(blockStateFile,
-                            "{\n  \"variants\": {\n    \"\": { \"model\": \"radlink:block/" + blockId + "\" }\n  }\n}\n",
-                            StandardCharsets.UTF_8);
-                    }
                 }
             }
 
@@ -681,13 +745,16 @@ public class Radlink {
             Files.createDirectories(dataRecipesDir);
 
             for (CustomDefinitions.CustomItemDefinition item : CustomDefinitions.loadItems(worldRoot)) {
-                String itemId = sanitizeId(item.id());
-                Path recipePath = dataRecipesDir.resolve(itemId + ".json");
+                ResourceLocation itemLocation = normalizeItemId(item.id());
+                String recipeId = itemLocation.getNamespace().equals(MOD_ID)
+                    ? itemLocation.getPath()
+                    : itemLocation.getNamespace() + "_" + itemLocation.getPath();
+                Path recipePath = dataRecipesDir.resolve(recipeId + ".json");
                 if (Files.notExists(recipePath)) {
                     String recipeJson = "{\n" +
                         "  \"type\": \"minecraft:crafting_shapeless\",\n" +
                         "  \"ingredients\": [ { \"item\": \"minecraft:diamond\" } ],\n" +
-                        "  \"result\": { \"item\": \"" + MOD_ID + ":" + itemId + "\", \"count\": 1 }\n" +
+                        "  \"result\": { \"item\": \"" + itemLocation + "\", \"count\": 1 }\n" +
                         "}\n";
                     Files.writeString(recipePath, recipeJson, StandardCharsets.UTF_8);
                 }
@@ -729,23 +796,27 @@ public class Radlink {
     public static class WorldPackRegistration {
         @SubscribeEvent
         public static void addWorldResourcePack(AddPackFindersEvent event) {
-            Path worldRoot = event.getPackType() == PackType.CLIENT_RESOURCES
-                && StartupContentPack.getDownloadedDirectory() != null
+            Path worldRoot = resolveWorldDataDir();
+            Path cacheRoot = event.getPackType() == PackType.CLIENT_RESOURCES
                 ? StartupContentPack.getDownloadedDirectory()
-                : resolveWorldDataDir();
-            LOGGER.info("[RadLink] Resource-pack discovery started: type={}, source={}.",
-                event.getPackType(), worldRoot == null ? "<none>" : worldRoot.toAbsolutePath());
-            if (worldRoot == null) {
+                : null;
+            LOGGER.info("[RadLink] Resource-pack discovery started: type={}, world={}, cache={}.",
+                event.getPackType(),
+                worldRoot == null ? "<none>" : worldRoot.toAbsolutePath(),
+                cacheRoot == null ? "<none>" : cacheRoot.toAbsolutePath());
+
+            Path primaryRoot = worldRoot != null ? worldRoot : cacheRoot;
+            if (primaryRoot == null) {
                 LOGGER.warn("[RadLink] No resource-pack directory found for type={}.", event.getPackType());
                 return;
             }
 
-            boolean hasAssets = Files.isDirectory(worldRoot.resolve("assets").resolve(MOD_ID));
-            boolean hasData = Files.isDirectory(worldRoot.resolve("data").resolve(MOD_ID));
+            boolean hasAssets = Files.isDirectory(primaryRoot.resolve("assets").resolve(MOD_ID));
+            boolean hasData = Files.isDirectory(primaryRoot.resolve("data").resolve(MOD_ID));
             LOGGER.info("[RadLink] Resource-pack source check: assets/radlink={}, data/radlink={}.", hasAssets, hasData);
             if (!hasAssets && !hasData) {
                 LOGGER.warn("[RadLink] Selected directory does not contain assets/radlink or data/radlink: {}",
-                    worldRoot.toAbsolutePath());
+                    primaryRoot.toAbsolutePath());
                 return;
             }
 
@@ -753,19 +824,45 @@ public class Radlink {
 
             if (requested == PackType.CLIENT_RESOURCES && !hasAssets) {
                 LOGGER.warn("[RadLink] Client resource pack not registered: assets/radlink is missing from {}.",
-                    worldRoot.toAbsolutePath());
+                    primaryRoot.toAbsolutePath());
                 return;
             }
             if (requested == PackType.SERVER_DATA && !hasData) {
-                LOGGER.info("[RadLink] No RadLink server-data pack for {}.", worldRoot.toAbsolutePath());
+                LOGGER.info("[RadLink] No RadLink server-data pack for {}.", primaryRoot.toAbsolutePath());
                 return;
             }
 
             event.addRepositorySource(packConsumer -> {
-                LOGGER.info("[RadLink] Creating {} RadLink resource pack from {}.",
-                    requested, worldRoot.toAbsolutePath());
-                PathPackResources worldPack = new PathPackResources("radlink_world_pack", false, worldRoot);
+                if (cacheRoot != null && worldRoot != null) {
+                    LOGGER.info("[RadLink] Registering both world and cache packs; world takes precedence.");
+                    PathPackResources cachePack = new PathPackResources("radlink_cache_pack", false, cacheRoot);
+                    Pack.ResourcesSupplier cacheSupplier = new Pack.ResourcesSupplier() {
+                        @Override
+                        public PackResources openPrimary(String path) {
+                            return cachePack;
+                        }
+                        @Override
+                        public PackResources openFull(String path, Pack.Info info) {
+                            return cachePack;
+                        }
+                    };
+                    Pack.Info cacheInfo = new Pack.Info(
+                        Component.literal("RadLink Server Cache"),
+                        PackCompatibility.COMPATIBLE,
+                        FeatureFlagSet.of(),
+                        List.of(),
+                        false
+                    );
+                    Pack cacheP = Pack.create("radlink_cache_pack", Component.literal("RadLink Server Cache"),
+                        requested == PackType.CLIENT_RESOURCES, cacheSupplier, cacheInfo,
+                        Pack.Position.BOTTOM, false, PackSource.DEFAULT);
+                    if (cacheP != null) {
+                        packConsumer.accept(cacheP);
+                        LOGGER.info("[RadLink] Resource pack 'radlink_cache_pack' added at BOTTOM for type={}.", requested);
+                    }
+                }
 
+                PathPackResources worldPack = new PathPackResources("radlink_world_pack", false, primaryRoot);
                 Pack.ResourcesSupplier supplier = new Pack.ResourcesSupplier() {
                     @Override
                     public PackResources openPrimary(String path) {
@@ -790,7 +887,7 @@ public class Radlink {
                     requested == PackType.CLIENT_RESOURCES, supplier, info, Pack.Position.TOP, false, PackSource.DEFAULT);
                 if (pack != null) {
                     packConsumer.accept(pack);
-                    LOGGER.info("[RadLink] Resource pack 'radlink_world_pack' added to repository for type={}.", requested);
+                    LOGGER.info("[RadLink] Resource pack 'radlink_world_pack' added at TOP for type={}.", requested);
                 } else {
                     LOGGER.error("[RadLink] Minecraft rejected creation of 'radlink_world_pack' for type={}.", requested);
                 }
@@ -830,15 +927,17 @@ public class Radlink {
                 LOGGER.error("[RadLink] The RadLink resource pack is not active in the client resource manager.");
             }
             for (CustomDefinitions.CustomItemDefinition item : CustomDefinitions.loadItems(worldRoot)) {
-                String itemId = sanitizeId(item.id());
-                logResourcePresence(resources, new ResourceLocation(MOD_ID, "models/item/" + itemId + ".json"),
-                    "item model for '" + itemId + "'");
+                ResourceLocation itemLocation = normalizeItemId(item.id());
+                String itemId = itemLocation.getPath();
+                logResourcePresence(resources,
+                    new ResourceLocation(itemLocation.getNamespace(), "models/item/" + itemId + ".json"),
+                    "item model for '" + itemLocation + "'");
                 if (item.texture() != null && !item.texture().isBlank()) {
-                    logTextureReference(resources, item.texture(), "item '" + itemId + "'");
+                    logTextureReference(resources, item.texture(), "item '" + itemLocation + "'");
                 } else {
                     logOptionalResourcePresence(resources,
-                        new ResourceLocation(MOD_ID, "textures/item/" + itemId + ".png"),
-                        "default item texture for '" + itemId + "'");
+                        new ResourceLocation(itemLocation.getNamespace(), "textures/item/" + itemId + ".png"),
+                        "default item texture for '" + itemLocation + "'");
                 }
             }
             for (CustomDefinitions.CustomBlockDefinition block : CustomDefinitions.loadBlocks(worldRoot)) {
@@ -903,7 +1002,39 @@ public class Radlink {
     }
 
     private static String sanitizeId(String id) {
-        return id.trim().toLowerCase().replace(' ', '_').replaceAll("[^a-z0-9_]", "");
+        return id.trim().toLowerCase(Locale.ROOT).replace(' ', '_').replaceAll("[^a-z0-9_]", "");
+    }
+
+    private static ResourceLocation normalizeItemId(String id) {
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("Custom item id cannot be blank.");
+        }
+
+        String normalized = id.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+        int separator = normalized.indexOf(':');
+        if (separator < 0) {
+            return new ResourceLocation(MOD_ID, sanitizeId(normalized));
+        }
+        if (separator != normalized.lastIndexOf(':')) {
+            throw new IllegalArgumentException("Custom item id must contain at most one ':' separator: " + id);
+        }
+
+        String namespace = normalized.substring(0, separator).replaceAll("[^a-z0-9_.-]", "");
+        String path = sanitizeId(normalized.substring(separator + 1));
+        if (namespace.isEmpty() || path.isEmpty()) {
+            throw new IllegalArgumentException("Custom item id must have a namespace and item name: " + id);
+        }
+        return new ResourceLocation(namespace, path);
+    }
+
+    static String itemTranslationKey(String id) {
+        ResourceLocation location = id != null && id.contains(":")
+            ? ResourceLocation.tryParse(id)
+            : null;
+        if (location == null) {
+            location = new ResourceLocation(MOD_ID, sanitizeId(id));
+        }
+        return "item." + location.getNamespace() + "." + location.getPath().replace('/', '.');
     }
 
     private static ResourceLocation getCropHarvestItem(String itemId) {
@@ -922,76 +1053,6 @@ public class Radlink {
         }
         String normalized = blockId.contains(":") ? blockId : "minecraft:" + blockId;
         return ResourceLocation.tryParse(normalized);
-    }
-
-    private static boolean isGeneratedCropBlockstate(Path file, String blockId) throws IOException {
-        if (Files.notExists(file)) {
-            return true;
-        }
-        JsonElement rootElement;
-        try {
-            rootElement = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8));
-        } catch (JsonParseException e) {
-            return false;
-        }
-        if (!rootElement.isJsonObject()) {
-            return false;
-        }
-        JsonObject root = rootElement.getAsJsonObject();
-        if (root.size() != 1 || !root.has("variants") || !root.get("variants").isJsonObject()) {
-            return false;
-        }
-        JsonObject variants = root.getAsJsonObject("variants");
-        if (variants.isEmpty()) {
-            return false;
-        }
-        String generatedModelPrefix = MOD_ID + ":block/" + blockId + "_stage";
-        for (JsonElement element : variants.asMap().values()) {
-            if (!element.isJsonObject()) {
-                return false;
-            }
-            JsonObject variant = element.getAsJsonObject();
-            if (variant.size() != 1 || !variant.has("model") || !variant.get("model").isJsonPrimitive()) {
-                return false;
-            }
-            String model = variant.get("model").getAsString();
-            if (!model.startsWith(generatedModelPrefix)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean isGeneratedCropModel(Path file, String blockId) throws IOException {
-        if (Files.notExists(file)) {
-            return true;
-        }
-        JsonElement rootElement;
-        try {
-            rootElement = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8));
-        } catch (JsonParseException e) {
-            return false;
-        }
-        if (!rootElement.isJsonObject()) {
-            return false;
-        }
-        JsonObject root = rootElement.getAsJsonObject();
-        if (!root.has("parent") || !root.get("parent").isJsonPrimitive()
-            || !"minecraft:block/crop".equals(root.get("parent").getAsString())
-            || !root.has("textures") || !root.get("textures").isJsonObject()) {
-            return false;
-        }
-        JsonObject textures = root.getAsJsonObject("textures");
-        if (textures.size() != 1 || !textures.has("crop") || !textures.get("crop").isJsonPrimitive()
-            || !textures.get("crop").getAsString().startsWith(MOD_ID + ":block/" + blockId + "_stage")) {
-            return false;
-        }
-        if (root.size() == 2) {
-            return true;
-        }
-        return root.size() == 3 && root.has("render_type")
-            && root.get("render_type").isJsonPrimitive()
-            && "cutout".equals(root.get("render_type").getAsString());
     }
 
     private static boolean isGeneratedCropLootTable(Path file, String blockId) throws IOException {
@@ -1095,18 +1156,30 @@ public class Radlink {
     private static Item createCustomItem(String itemId, CustomDefinitions.CustomItemDefinition definition) {
         String slot = definition.slot();
         if (slot == null || slot.isBlank()) {
-            Item.Properties properties = new Item.Properties().stacksTo(definition.maxStackSize());
+            Item.Properties properties = new Item.Properties().stacksTo(definition.maxStackSizeOrDefault());
             String itemType = definition.itemType();
             boolean food = itemType != null && "food".equalsIgnoreCase(itemType.trim());
             boolean projectile = itemType != null && "projectile".equalsIgnoreCase(itemType.trim());
-            Integer eatDuration = definition.eatDuration();
+            boolean isTool = false;
+            String[] toolTypes = {"hoe", "hoeitem", "pickaxe", "pickaxeitem", "shovel", "shovelitem", "axe", "axeitem", "sword", "sworditem"};
             if (itemType != null && !itemType.isBlank()) {
-                if (!food && !projectile) {
+                String normalized = itemType.trim().toLowerCase();
+                for (String toolType : toolTypes) {
+                    if (toolType.equals(normalized)) {
+                        isTool = true;
+                        break;
+                    }
+                }
+            }
+            com.google.gson.JsonElement eatDurationElem = definition.eatDuration();
+            int eatDurationTicks = ScriptEngine.parseTimeWithUnit(eatDurationElem);
+            if (itemType != null && !itemType.isBlank()) {
+                if (!food && !projectile && !isTool) {
                     throw new IllegalArgumentException("Unsupported item_type '" + itemType
-                        + "' for item '" + itemId + "'. Supported values: food, projectile.");
+                        + "' for item '" + itemId + "'. Supported values: food, projectile, hoe, pickaxe, shovel, axe, sword.");
                 }
 
-                if (food && eatDuration != null && eatDuration <= 0) {
+                if (food && eatDurationElem != null && eatDurationTicks <= 0) {
                     throw new IllegalArgumentException("eat_duration must be positive for food item '" + itemId + "'.");
                 }
 
@@ -1118,17 +1191,25 @@ public class Radlink {
                         .saturationMod(saturation)
                         .build());
                 }
+
+                if (isTool) {
+                    return CustomToolItem.createTool(
+                        itemId, itemType, definition.toolTier(), definition.toolSpeed(),
+                        definition.toolAttackDamage(), definition.hoeBlock(), definition.hoeReplacement(),
+                        properties, definition.trigger(), definition.ifCondition(), definition.lore()
+                    );
+                }
             }
 
-            return new CustomItem(itemId, properties, food, projectile, eatDuration, definition.trigger(),
+            return new CustomItem(itemId, properties, food, projectile, eatDurationTicks, definition.trigger(),
                 definition.ifCondition(), definition.lore());
         }
         if (isHorseArmorSlot(slot)) {
-            return new CustomHorseArmorItem(itemId, definition.protection(), definition.maxStackSize(),
+            return new CustomHorseArmorItem(itemId, definition.protection(), definition.maxStackSizeOrDefault(),
                 definition.horseTexture(), definition.lore());
         }
         return new CustomArmorItem(itemId, createArmorMaterial(definition.material(), definition.durability(), definition.defense()),
-            parseArmorType(slot), definition.maxStackSize(), definition.texture(), definition.lore());
+            parseArmorType(slot), definition.maxStackSizeOrDefault(), definition.texture(), definition.lore());
     }
 
     private static boolean isHorseArmorSlot(String slot) {

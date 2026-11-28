@@ -20,18 +20,26 @@ RadLink is a Minecraft Forge mod that lets you create custom items, mobs, events
 3. [Main Menu Customization (`menu_background.json`)](#3-main-menu-customization-menu_backgroundjson)
 4. [Script System Basics](#4-script-system-basics)
 5. [Conditions (`if` / `If`)](#5-conditions-if--if)
-   - [`query` vs `calc` — What's the Difference?](#query-vs-calc--whats-the-difference)
-   - [Complete Condition Reference](#complete-condition-reference)
+    - [Periodic world-time events](#periodic-world-time-events)
+    - [Area Zones (`on_enter` / `on_leave`)](#area-zones-on_enter--on_leave)
+    - [Armor Equip/Unequip (`equip` / `unequip`)](#armor-equipunequip-equip--unequip)
+    - [Damage and Attack (`onTakeDamage` / `onAttack`)](#damage-and-attack-ontakedamage--onattack)
+    - [Player Join/Leave (`join` / `leave`)](#player-joinleave-join--leave)
+    - [Block Break (`block_break`)](#block-break-block_break)
+    - [Item Crafting (`item_craft`)](#item-crafting-item_craft)
+    - [Custom Tools](#custom-tools)
+    - [`query` vs `calc` - What's the Difference?](#query-vs-calc--whats-the-difference)
+    - [Complete Condition Reference](#complete-condition-reference)
 6. [Actions (`then` / `Then`)](#6-actions-then--then)
+    - [Wait / Delay between actions](#wait--delay--pause-between-actions)
 7. [Variables and Placeholders](#7-variables-and-placeholders)
 8. [Branching Logic (`case`)](#8-branching-logic-case)
 9. [Creating Custom Mobs](#9-creating-custom-mobs)
-
 ---
 
 ## 1. Folder Structure and File Locations
 
-Script and content files are stored with the world/server data. For multiplayer, RadLink transfers the server's content to the client during the Forge connection handshake, before registry synchronization. The main-menu background is read from the local cache on the next game launch.
+Script and content files are stored with the world/server data. For multiplayer, RadLink transfers the server's content to the client during the Forge connection handshake, before registry synchronization. Use `/radlink reload` to reload client GUI configuration and textures that are already available locally without reconnecting.
 
 ### A) Single-Player Worlds
 ```
@@ -53,6 +61,7 @@ Clients do not need to copy these files manually. Only RadLink definitions, `pac
 | File | Purpose |
 |------|---------|
 | `assets/` | Custom resources and textures |
+| `custom/` | User-defined custom scripts (any `.json` file) |
 | `data/` | Generation data and data packs |
 | `armor_item.json` | Settings and scripts for custom armor items |
 | `blocks.json` | Behavior and event scripts for custom blocks |
@@ -63,6 +72,43 @@ Clients do not need to copy these files manually. Only RadLink definitions, `pac
 | `mobs.json` | Custom mob attributes and behavior |
 | `variables.json` | Dynamic world variable storage |
 | `pack.mcmeta` | Metadata for datapack / resource pack |
+
+### Custom Scripts (`custom/` folder)
+
+The `custom/` folder inside `radlink/` lets you add your own scripts without editing `global.json`. Simply place any `.json` file in this folder — RadLink loads all of them automatically on every tick.
+
+```
+run/saves/<World_Name>/radlink/custom/
+├── my_script.json
+├── another_script.json
+└── anything.json
+```
+
+Each file must contain a JSON array of script objects (same format as `global.json`):
+
+```json
+[
+  {
+    "if": {
+      "who": "entity",
+      "entity": { "==": "player" }
+    },
+    "then": [
+      { "say": "Hello from custom script!" }
+    ]
+  }
+]
+```
+
+**Restrictions for custom scripts:**
+
+Custom scripts have the same capabilities as `global.json` scripts, with the following restrictions for safety:
+
+- **`command` action is blocked** — custom scripts cannot execute Minecraft commands directly.
+- All other actions (`say`, `set`, `add`, `effect`, `particle`, `spawn`, `teleport`, `sound`, etc.) work normally.
+- All conditions (`who`, `entity`, `block`, `query`, `calc`, `timeCycles`, `keyPress`, etc.) work normally.
+
+This allows players to create and share custom scripts safely without risking server abuse through command execution.
 
 ### Custom crafting recipes
 
@@ -113,7 +159,7 @@ Define each command in its own JSON file in the world's datapack:
 radlink/data/radlink/commands/<command_name>.json
 ```
 
-The file name (without `.json`) becomes the command name. For example, `customsetweather.json` adds `/customsetweather`. The JSON `name` property is not used.
+The file name (without `.json`) becomes the command name. For example, `mycommand.json` adds `/mycommand`. The JSON `name` property is not used.
 
 ```json
 {
@@ -133,13 +179,15 @@ The file name (without `.json`) becomes the command name. For example, `customse
 }
 ```
 
-`permission_level` is optional and defaults to `0`. Level `2` restricts the command to operators and single-player worlds with cheats enabled. Currently, `player` is the supported argument type; it adds an optional player argument, for example `/customsetweather Steve`. When supplied, that player is passed as the entity context to regular RadLink script actions.
+`permission_level` is optional and defaults to `0`. Level `2` restricts the command to operators and single-player worlds with cheats enabled. Currently, `player` is the supported argument type; it adds an optional player argument, for example `/mycommand Steve`. When supplied, that player is passed as the entity context to regular RadLink script actions.
 
 `actions` can contain RadLink script action objects. The `chat_message` action shown above sends its `say` text to the command source. Run `/reload` or `/radlink reload` after changing command JSON files. These files are included in multiplayer content synchronization.
 
 ### Custom items and item models
 
-Define ordinary items, food, and projectile items in the root `radlink/items.json` file as a JSON array. IDs are normalized to lowercase, and spaces become underscores; use simple IDs made of letters, digits, and underscores. The result becomes the registry ID `radlink:<id>`. A minimal definition is:
+Define ordinary items, food, projectile items, and tools in the root `radlink/items.json` file as a JSON array. IDs are normalized to lowercase, and spaces become underscores; use simple IDs made of letters, digits, and underscores. An ID without a colon becomes `radlink:<id>`. To choose another registry namespace, write it before a colon, for example `my_mod:Crr` becomes `my_mod:crr`:
+
+`maxStackSize` is optional and defaults to `64`.
 
 ```json
 [
@@ -149,6 +197,8 @@ Define ordinary items, food, and projectile items in the root `radlink/items.jso
   }
 ]
 ```
+
+For a namespaced item, its model and texture resources use that namespace too. For `"id": "my_mod:Crr"`, provide the texture at `radlink/assets/my_mod/textures/item/crr.png` and, if needed, the model at `radlink/assets/my_mod/models/item/crr.json`; the generated default model is created there when absent. A namespaced item can also be referenced by its full ID, such as `my_mod:crr`, in recipes and other item-ID fields.
 
 The item icon is a Minecraft item model. Put its texture at `radlink/assets/radlink/textures/item/copper_token.png`. RadLink creates a generated item model at `radlink/assets/radlink/models/item/copper_token.json` if one does not already exist. That default model uses the matching texture when present, otherwise it uses the diamond texture. You can also set `"texture": "radlink:item/copper_token"` in the item definition; the value is a resource location, and `radlink:item/copper_token` refers to `assets/radlink/textures/item/copper_token.png`.
 
@@ -165,7 +215,7 @@ To customize the item model, create or edit `assets/radlink/models/item/<id>.jso
 
 This is the standard Minecraft item-model format; it supports normal item-model parents, display transforms, and overrides. RadLink only creates a default model when the file is absent, so a custom model is left in place.
 
-Food fields (`item_type`, `nutrition`, `saturation`, `eat_duration`) and item interaction scripts are described in [Script System Basics](#4-script-system-basics). A thrown item is configured with `"item_type": "projectile"`; it uses the snowball projectile entity and its hit scripts. This JSON option does not define a separate projectile entity, flight animation, or independent projectile model. Its item icon/model is configured like any other item above.
+Food fields (`item_type`, `nutrition`, `saturation`, `eat_duration`), tool fields (`tool_tier`, `hoe_block`, `hoe_replacement`), and item interaction scripts are described in [Script System Basics](#4-script-system-basics). A thrown item is configured with `"item_type": "projectile"`; it uses the snowball projectile entity and its hit scripts. Tools are configured with `"item_type": "hoe"`, `"pickaxe"`, `"shovel"`, `"axe"`, or `"sword"`. This JSON option does not define a separate projectile entity, flight animation, or independent projectile model. Its item icon/model is configured like any other item above.
 
 ### Custom blocks and block models
 
@@ -372,6 +422,8 @@ Located in `.minecraft/config/radlink-client.toml`. Main parameters:
 | `isMenuChange` | `true` / `false` | Must be `true` to enable the custom main-menu background and button changes. `false` leaves the vanilla menu unchanged. |
 | `serverOrWorldName` | `""`, world name, or server address | Selects where the client loads `menu_background.json` and which server's content cache to use. The cache is keyed by host/IP, not port. If empty, the mod searches for the latest world save. |
 
+Saving these settings in RadLink's in-game configuration screen reloads client resources and custom GUIs immediately. This refreshes the in-game overlay and reinitializes the title screen; it does not reload the connected server's datapack.
+
 *Example:*
 ```toml
 isMenuChange = true
@@ -386,7 +438,7 @@ On the first connection, RadLink compares the server content with the local cach
 
 ## 3. Main Menu Customization (`menu_background.json`)
 
-Allows changing the background (including frame-by-frame animation), modifying button positions and textures, hiding them, or adding new custom buttons.
+Allows changing the background (including frame-by-frame animation), modifying button positions and textures, hiding them, or adding new custom buttons. After editing this file or its textures, run `/radlink reload` to refresh the in-game overlay immediately; main-menu changes are applied the next time the title screen is opened. In multiplayer, this reloads files already present in the client's selected content folder; server content synchronization still occurs during connection.
 
 ### Structure
 ```json
@@ -435,15 +487,32 @@ Allows changing the background (including frame-by-frame animation), modifying b
 
 Buttons can be animated with `frames` and, optionally, a separate `hover_frames` animation. The button's `fps` controls both animations and overrides the top-level background `fps`; if omitted, it uses the background FPS (10 by default). This works for both standard and custom buttons. When a button uses a texture or animation frames, its text is hidden by default; set `"showText": true` to draw the text over the image. Button frame filenames are also searched in `assets/radlink/textures/gui/` inside the selected world's `radlink` folder.
 
+Custom button labels can use the same text-part arrays shown below. To group several labels under one link, add a `unite` array to a `custom_buttons` entry; each object with `text` becomes a label, and a group `url` (or a URL-only member) is applied to those labels. Text objects can specify their own `x` and `y` positions. For text-only grouped labels without an explicit `width`, these coordinates anchor the text's top-left corner directly; the text is not centered inside an invisible button. Its clickable area fits the text and keeps the configured alignment when the menu viewport is resized.
+
+### In-game text overlays
+
+Text fields accept either a string or an array of parts; array parts are concatenated without separators. This works for HUD `in_game` text, custom menu button labels, script `say` messages, and item lore. In an array, `{"RemSym": N}` removes `N` Unicode code points: place it after text to trim the end, or before text to trim the beginning. Variable placeholders are resolved before trimming where that text type supports variables. Lore arrays can also retain their existing color/italic formatting objects.
+
+```json
+{
+  "in_game": [
+    { "x": 5, "y": 225, "text": ["${life}", {"RemSym": 2}] },
+    { "x": 5, "y": 200, "text": [{"RemSym": 2}, "${money}"] }
+  ]
+}
+```
+
+The menu background texture is stretched to fill the current menu viewport using the image's actual dimensions. Button `x`, `y`, `width`, and `height` values are scaled to fit the current viewport while preserving their proportions, and the title screen is reinitialized when the window size changes (including switching between fullscreen and windowed mode). `referenceGuiScale` is the GUI scale used when laying out the values against a 1920×1080 reference resolution; it defaults to `3`, so a layout authored at GUI scale 3 retains its original coordinates and sizes at 1920×1080.
+
 ### Standard button keys in `buttons`
-* `singleplayer` — Single Player
-* `multiplayer` — Multi Player
-* `mods` — Mods
-* `options` — Options
-* `quit` — Quit Game
-* `language` — Language Selection / Globe Icon
-* `accessibility` — Accessibility Settings / Human Icon
-* `realms` — Minecraft Realms
+* `singleplayer` - Single Player
+* `multiplayer` - Multi Player
+* `mods` - Mods
+* `options` - Options
+* `quit` - Quit Game
+* `language` - Language Selection / Globe Icon
+* `accessibility` - Accessibility Settings / Human Icon
+* `realms` - Minecraft Realms
 
 ### Parameter `use`
 Accepts `"No"`, `"false"` or `"0"` to completely hide the button.
@@ -459,10 +528,13 @@ RadLink scripts are JSON arrays of script definitions. Each definition has:
 | `id` | `string` | Unique identifier for the script/item/block |
 | `name` | `string` | Display name |
 | `maxStackSize` | `int` | Maximum stack size (for items) |
-| `item_type` | `string` | Optional item behavior type. Use `"food"` to make the item edible or `"projectile"` to throw it; if omitted, it is a normal item. |
+| `item_type` | `string` | Optional item behavior type. Use `"food"` for edible items, `"projectile"` for throwables, or `"hoe"` / `"pickaxe"` / `"shovel"` / `"axe"` / `"sword"` for tools; if omitted, it is a normal item. |
+| `tool_tier` | `string` | (Tools) Material tier: `wood`, `stone`, `iron`, `gold`, `diamond`, `netherite`. Defaults to `stone`. |
+| `hoe_block` | `string` | (Hoe only) Block the hoe converts, e.g. `"minecraft:dirt"`. Defaults to `minecraft:dirt`. |
+| `hoe_replacement` | `string` | (Hoe only) Block the hoe places, e.g. `"minecraft:farmland"`. Defaults to `minecraft:farmland`. |
 | `nutrition` | `int` | Food hunger points restored; defaults to `4` for food items. |
 | `saturation` | `number` | Food saturation modifier; defaults to `0.3` for food items. |
-| `eat_duration` | `int` | Number of ticks required to eat the food; defaults to Minecraft's normal `32` ticks. Must be positive. |
+| `eat_duration` | `int` or `string` | Time required to eat the food. Can be a plain number (ticks), or a string with a unit suffix: `"5s"` for seconds, `"1m"` or `"1min"` for minutes, `"100t"` for ticks. Defaults to `32` ticks. Must be positive. |
 | `trigger` | `string` | Item interaction that starts the script; see the supported trigger list below |
 | `if` | `object` | **Main condition block**. Checked at the beginning of event processing, or at projectile impact for projectile items. |
 | `then` | `array` or `object` | **Actions**. Executed if the `if` condition is met. |
@@ -473,14 +545,18 @@ Put a `trigger` on an item definition in `items.json`. A matching item script in
 
 | Trigger | When it runs |
 |---------|--------------|
-| `right_click` | Use the held item when not targeting a block or entity |
+| `right_click` | Use the held item in the air, or right-click a block/entity |
+| `left_click` | Left-click a block or attack an entity with the held item; left-clicking air is not sent to the server by Minecraft |
 | `right_click_block` | Right-click a block with the held item |
 | `left_click_block` | Start a left-click interaction with a block (not necessarily a completed block break) |
 | `attack_entity` | Attack an entity with the main-hand item |
 | `interact_entity` | Right-click an entity with the held item |
 | `eated` | Finish eating a food item (runs after the food is consumed) |
+| `throw` | Drop the item from the inventory (runs when the item is thrown on the ground) |
+| `onTakeDamage` | Runs when the player holding the item takes damage |
+| `onAttack` | Runs when the player attacks an entity while holding the item |
 
-Interactions are processed on the server, only if the Forge event was not cancelled. Block/entity triggers use the clicked target's block position for script actions; `right_click` and `eated` use the player's position. The item in the event's hand (or the consumed stack for `eated`) is used to find the matching definition.
+Interactions are processed on the server, only if the Forge event was not cancelled. Block/entity triggers use the clicked target's block position for script actions; `right_click`, `eated`, and `onTakeDamage` use the player's position. The item in the event's hand (or the consumed stack for `eated`) is used to find the matching definition.
 
 ```json
 [
@@ -497,7 +573,7 @@ Interactions are processed on the server, only if the Forge event was not cancel
 ]
 ```
 
-Food items use Minecraft's normal eating behavior. Add `"item_type": "food"` to make a custom item edible; optional `nutrition` and `saturation` values control how much hunger and saturation it restores, and `eat_duration` sets the eating time in ticks (32 by default). The `eated` trigger runs once the eating finishes, not when the player starts holding right-click:
+Food items use Minecraft's normal eating behavior. Add `"item_type": "food"` to make a custom item edible; optional `nutrition` and `saturation` values control how much hunger and saturation it restores, and `eat_duration` sets the eating time - it accepts plain numbers (ticks), or strings with units like `"3s"` (seconds), `"1m"` (minutes), or `"60t"` (ticks). The `eated` trigger runs once the eating finishes, not when the player starts holding right-click:
 
 ```json
 {
@@ -559,7 +635,75 @@ Projectile items use right-click to launch one copy of their own item stack usin
 
 For a projectile's `if` and a nested `was_hit` condition, `who` accepts `"any"` (an entity or block), `"entity"`, or `"block"`. Add the matching `entity` or `block` selector to restrict the hit target. Selectors accept `"any"`, a resource ID such as `"minecraft:diamond_block"` / `"minecraft:blaze"`, an array of IDs, or an object using `==` / `!=`. The action context is the hit entity or block position, so `damage` affects only the entity actually hit.
 
-If `item_type` is absent, RadLink creates a regular item; without a `trigger`, it has no scripted behavior. Supported non-empty `item_type` values are `"food"` and `"projectile"`; any other value is rejected with an error rather than silently creating a different item.
+### Custom Tools
+
+Create custom tools by setting `item_type` to one of the supported tool types. Each tool inherits the standard Minecraft behavior for its type (mining speed bonuses, attack damage, etc.) based on the specified `tool_tier`.
+
+**Supported tool types:**
+
+| `item_type` | Tool class | Description |
+|-------------|------------|-------------|
+| `hoe` | HoeItem | Converts blocks (default: dirt → farmland) |
+| `pickaxe` | PickaxeItem | Mines stone-type blocks |
+| `shovel` | ShovelItem | Digs dirt, sand, gravel |
+| `axe` | AxeItem | Chops wood and strips logs |
+| `sword` | SwordItem | Melee weapon with bonus damage |
+
+**Tool parameters:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `tool_tier` | `string` | Material tier: `wood`, `stone`, `iron`, `gold`, `diamond`, `netherite`. Defaults to `stone`. |
+| `hoe_block` | `string` | (Hoe only) Block the hoe processes. Defaults to `minecraft:dirt`. |
+| `hoe_replacement` | `string` | (Hoe only) Block placed after processing. Defaults to `minecraft:farmland`. |
+
+**Tool examples:**
+
+```json
+[
+  {
+    "id": "custom_pickaxe",
+    "name": "Custom Pickaxe",
+    "maxStackSize": 1,
+    "item_type": "pickaxe",
+    "tool_tier": "diamond"
+  },
+  {
+    "id": "custom_hoe",
+    "name": "Custom Hoe",
+    "maxStackSize": 1,
+    "item_type": "hoe",
+    "tool_tier": "iron",
+    "hoe_block": "minecraft:dirt",
+    "hoe_replacement": "minecraft:farmland"
+  },
+  {
+    "id": "custom_sword",
+    "name": "Custom Sword",
+    "maxStackSize": 1,
+    "item_type": "sword",
+    "tool_tier": "netherite"
+  },
+  {
+    "id": "custom_axe",
+    "name": "Custom Axe",
+    "maxStackSize": 1,
+    "item_type": "axe",
+    "tool_tier": "iron"
+  },
+  {
+    "id": "custom_shovel",
+    "name": "Custom Shovel",
+    "maxStackSize": 1,
+    "item_type": "shovel",
+    "tool_tier": "diamond"
+  }
+]
+```
+
+Tools work with all standard item triggers (`right_click`, `right_click_block`, `attack_entity`, etc.). A hoe converts the specified block to its replacement when right-clicked, consuming 1 durability per use. Other tools behave like their vanilla counterparts with the specified tier determining mining speed, durability, and attack damage.
+
+If `item_type` is absent, RadLink creates a regular item; without a `trigger`, it has no scripted behavior. Supported non-empty `item_type` values are `"food"`, `"projectile"`, `"hoe"`, `"pickaxe"`, `"shovel"`, `"axe"`, and `"sword"`; any other value is rejected with an error rather than silently creating a different item.
 
 `right_click` does not include block/entity interactions: Forge has separate events for those, so use the corresponding trigger. A click trigger represents an interaction attempt, not necessarily a successful block break or entity attack.
 
@@ -568,18 +712,16 @@ If `item_type` is absent, RadLink creates a regular item; without a `trigger`, i
 1. On startup, `Radlink` reads `items.json`, `blocks.json`, `armor_item.json`, and `effects.json` from the selected world's `radlink` directory and registers the custom content. Item definitions are therefore read when content is registered; restart the game/world after changing what items exist.
 2. `ItemUseHandler` listens to Forge's server-side interaction events, identifies the held item, and loads the matching item/global script definition. `global.json` and item scripts are checked separately, so both can run for the same interaction if both definitions match.
 3. The script's `trigger` must match the event. Its top-level `if` condition is checked next; only then does `ScriptEngine` execute `then` actions. The same script engine is also used by global tick/death scripts and JSON-defined commands.
-4. `WorldTickHandler`, `PlayerDeathHandler`, and `WeatherTracker` provide the existing global world/death/weather paths. `ClientMenuHandler` and `ClientAnimationHandler` handle client-only menu customization and screen overlays; they do not run server gameplay scripts.
+4. `WorldTickHandler` and `PlayerDeathHandler` provide the existing global world and death script paths. `ClientMenuHandler` and `ClientAnimationHandler` handle client-only menu customization and screen overlays; they do not run server gameplay scripts.
 
 To add another server-side item trigger, register a Forge event subscriber in `ItemUseHandler`, pass the event's player, hand's `ItemStack`, and context position to `dispatch`, then document the new exact trigger string in the table above. Client-only input (such as a left click into empty air or a key press) needs a client-to-server network message before it can safely run gameplay actions.
-
-Other useful extensions include player join/leave, successful block breaking, item crafting, sneak-specific clicks, cooldowns, and triggers when an item is equipped or a player takes damage. These need their own Forge event/state handling; they are not currently supported by the item `trigger` field.
 
 ### `if` vs `If` / `iF`
 
 | | `if` (lowercase) | `If` / `iF` (mixed case) |
 |---|------------------|--------------------------|
 | **When checked** | At the **beginning** of event processing | **Inside** the action list (dynamically) |
-| **Purpose** | Global gate — decides if the script runs at all | Branching logic inside `then` — similar to if-then-else |
+| **Purpose** | Global gate - decides if the script runs at all | Branching logic inside `then` - similar to if-then-else |
 | **Typical use** | Checking entity type, block state, item in hand | Checking variable values during action execution |
 
 Character case is crucial in JSON scripts!
@@ -612,7 +754,298 @@ Use `"who": "time"` with `timeCycles.every` in `global.json` to run a script eve
 
 `every` must contain a positive whole number and the unit `"day"` or `"days"`. For other time conditions, the existing `timeCycles.now` form (for example `"isNewDay"`) remains available. The `say` action accepts either a plain string or the existing `{ "text": "..." }` object.
 
-### `query` vs `calc` — What's the Difference?
+### Area Zones (`on_enter` / `on_leave`)
+
+Use `"who": "area"` in `global.json` to trigger scripts when an entity enters or leaves a rectangular region (AABB box). The zone is defined by six coordinates: `min_x`, `min_y`, `min_z`, `max_x`, `max_y`, `max_z`. The engine automatically swaps min/max values if they are inverted, so you can specify the corners in any order.
+
+```json
+{
+  "if": {
+    "who": "area",
+    "min_x": -10,
+    "min_y": 60,
+    "min_z": -10,
+    "max_x": 10,
+    "max_y": 80,
+    "max_z": 10,
+    "entity": "player"
+  },
+  "then": {
+    "on_enter": [
+      { "say": { "text": "You entered the danger zone!" } },
+      { "effect": { "add": "speed", "duration": 100 } }
+    ],
+    "on_leave": [
+      { "say": { "text": "You left the danger zone." } },
+      { "effect": { "remove": "speed" } }
+    ]
+  }
+}
+```
+
+**Area zone parameters:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `who` | `string` | Must be `"area"` |
+| `min_x`, `min_y`, `min_z` | `number` | Minimum corner of the AABB box (world coordinates) |
+| `max_x`, `max_y`, `max_z` | `number` | Maximum corner of the AABB box (world coordinates) |
+| `entity` | `string` | Which entities to track: `"player"` (default), `"any"` / `"all"` (every entity), or a specific entity type ID like `"minecraft:zombie"` |
+
+**Action blocks:**
+
+| Key | When it fires |
+|-----|---------------|
+| `on_enter` | Executed once when the entity **enters** the zone |
+| `on_leave` | Executed once when the entity **leaves** the zone |
+| `then` | Fallback - used as `on_enter` if `on_enter` is not present |
+
+The engine tracks each entity-zone pair internally, so the trigger fires only on the transition (entering or leaving), not every tick while inside the zone. You can define multiple independent zones in `global.json`; each zone is identified by its coordinates.
+
+You can also combine area zones with other conditions. For example, adding a `calc` or `query` condition inside the same `if` block will further filter when the zone trigger fires.
+
+### Armor Equip/Unequip (`equip` / `unequip`)
+
+Use `"who": "equip"` in `global.json` to trigger scripts when a living entity equips or unequips armor. This works for players, horses, and any other mob that can wear armor.
+
+```json
+{
+  "if": {
+    "who": "equip",
+    "entity": "player",
+    "item": "minecraft:netherite_chestplate"
+  },
+  "then": {
+    "equip": [
+      { "say": { "text": "Netherite chestplate equipped! You are now well protected." } },
+      { "effect": { "add": "strength", "duration": 200 } }
+    ],
+    "unequip": [
+      { "say": { "text": "Netherite chestplate removed." } },
+      { "effect": { "remove": "strength" } }
+    ]
+  }
+}
+```
+
+**Equip trigger parameters:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `who` | `string` | Must be `"equip"` |
+| `entity` | `string` | Which entities to track: `"player"` (default), `"any"` / `"all"` (every living entity), or a specific entity type ID like `"minecraft:horse"` |
+| `item` | `string` | (Optional) Filter by a specific item ID, e.g. `"minecraft:iron_boots"` or `"radlink:custom_armor"`. If omitted, any armor change triggers the event |
+
+**Action blocks:**
+
+| Key | When it fires |
+|-----|---------------|
+| `equip` | Executed once when the matching armor item is **equipped** |
+| `unequip` | Executed once when the matching armor item is **unequipped** |
+
+The engine tracks each entity's armor state internally, so the trigger fires only on the transition (equipping or unequipping), not every tick while the armor is worn. You can define multiple independent equip scripts in `global.json`; each script is identified by its ID and item filter.
+
+For horses, use `"entity": "horse"` to detect when horse armor is put on or taken off. The `item` filter lets you target specific armor types, such as `"minecraft:golden_horse_armor"`.
+
+### Damage and Attack (`onTakeDamage` / `onAttack`)
+
+Use `"who": "damage"` in `global.json` to trigger scripts when a living entity takes damage or attacks another entity. This works for players, mobs, and any other living entity.
+
+```json
+{
+  "if": {
+    "who": "damage",
+    "entity": "player"
+  },
+  "then": {
+    "onTakeDamage": [
+      { "say": { "text": "You took damage! Be careful!" } },
+      { "effect": { "add": "regeneration", "duration": 100 } }
+    ],
+    "onAttack": [
+      { "say": { "text": "You attacked an enemy!" } },
+      { "effect": { "add": "strength", "duration": 200 } }
+    ]
+  }
+}
+```
+
+**Damage trigger parameters:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `who` | `string` | Must be `"damage"` |
+| `entity` | `string` | Which entities to track: `"player"` (default), `"any"` / `"all"` (every living entity), or a specific entity type ID like `"minecraft:zombie"` |
+
+**Action blocks:**
+
+| Key | When it fires |
+|-----|---------------|
+| `onTakeDamage` | Executed when the entity **takes damage** (health decreases) |
+| `onAttack` | Executed when the entity **attacks** another entity (within 20 ticks of the attack) |
+
+The engine tracks each entity's health internally to detect when damage is taken. The `onAttack` trigger uses Minecraft's built-in attack tracking (`getLastHurtByMob`) and fires within 20 ticks (1 second) after an attack occurs. You can define multiple independent damage scripts in `global.json`; each script is identified by its ID.
+
+For mobs, use `"entity": "zombie"` or any other entity type to detect when they take damage or attack players.
+
+### Player Join/Leave (`join` / `leave`)
+
+Use `"who": "join"` or `"who": "leave"` in `global.json` to trigger scripts when a player joins or leaves the server. The player's name, UUID, and position are available through the standard entity-based placeholders.
+
+```json
+[
+  {
+    "if": {
+      "who": "join"
+    },
+    "then": [
+      { "say": { "text": "Welcome, ${player}!" } },
+      { "effect": { "add": "speed", "duration": 100 } },
+      { "give": { "item": "minecraft:diamond", "count": 1 } }
+    ]
+  },
+  {
+    "if": {
+      "who": "leave"
+    },
+    "then": [
+      { "say": { "text": "Goodbye, ${player}!" } },
+      { "title": { "text": "See you soon!" } }
+    ]
+  }
+]
+```
+
+**Join/Leave trigger parameters:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `who` | `string` | Must be `"join"` or `"leave"` |
+| `entity` | `string` | (Optional) Filter by player name or UUID to trigger only for a specific player |
+
+**Available placeholders:**
+
+| Placeholder | Description |
+|-------------|-------------|
+| `${player}` | The joining/leaving player's name |
+| `${entity_x}`, `${entity_y}`, `${entity_z}` | The player's block position |
+
+The join trigger fires when the player fully connects to the server. The leave trigger fires when the player disconnects. Both triggers pass the player as the entity, so all entity-based conditions and actions work normally. You can combine `who` with other conditions (such as `entity` filtering) to target specific players.
+
+### Opening a GUI (`open_gui`)
+
+Use `"who": "open_gui"` in `global.json` to run a script when a player opens any container GUI. Add a specific `open_gui_<type>` trigger to run it only for one kind of menu. The generic `open_gui` and matching specific trigger both fire for the same opening, and normal conditions and actions are available.
+
+Supported specific triggers include `open_gui_anvil`, `open_gui_beacon`, `open_gui_blast_furnace`, `open_gui_brewing_stand`, `open_gui_cartography_table`, `open_gui_chest`, `open_gui_crafting_table`, `open_gui_enchanting_table`, `open_gui_furnace`, `open_gui_grindstone`, `open_gui_hopper`, `open_gui_horse`, `open_gui_inventory`, `open_gui_lectern`, `open_gui_loom`, `open_gui_merchant`, `open_gui_shulker_box`, `open_gui_smithing_table`, `open_gui_smoker`, and `open_gui_stonecutter`. Unrecognized container menus use `open_gui_other`. The misspelled alias `open_gui_anvail` is also accepted. Non-container screens such as pause/options menus do not trigger these events.
+
+```json
+[
+  {
+    "id": "opened_anvil",
+    "if": { "who": "open_gui_anvil" },
+    "then": [
+      { "say": { "text": "${player} opened an anvil." } }
+    ]
+  }
+]
+```
+
+The event is detected on the client and sent to the server, where the active menu determines the specific type. The player is the action entity, so player placeholders and entity filters work as usual.
+
+### Block Break (`block_break`)
+
+Use `"who": "block_break"` in `global.json` to trigger scripts when a player breaks a block. The broken block's position and type are available through placeholders, and the player who broke the block is passed as the entity.
+
+```json
+[
+  {
+    "if": {
+      "who": "block_break",
+      "block": { "==": "minecraft:stone" }
+    },
+    "then": [
+      { "say": { "text": "${player} broke stone at ${block_x}, ${block_y}, ${block_z}!" } },
+      { "particle": { "type": "flame", "x": "${block_x}", "y": "${block_y}", "z": "${block_z}", "count": 10 } }
+    ]
+  },
+  {
+    "if": {
+      "who": "block_break",
+      "block": { "==": "minecraft:ore_diamond" }
+    },
+    "then": [
+      { "say": { "text": "Diamond ore found by ${player}!" } },
+      { "sound": { "id": "minecraft:entity.experience_orb.pickup", "volume": 1.0 } }
+    ]
+  }
+]
+```
+
+**Block break trigger parameters:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `who` | `string` | Must be `"block_break"` |
+| `block` | `object` | (Optional) Filter by block type, e.g. `{ "==": "minecraft:stone" }` |
+| `entity` | `string` | (Optional) Filter by player name or UUID to trigger only for a specific player |
+
+**Available placeholders:**
+
+| Placeholder | Description |
+|-------------|-------------|
+| `${player}` | Name of the player who broke the block |
+| `${block_x}` / `${block_y}` / `${block_z}` | Coordinates of the broken block |
+| `${entity_x}` / `${entity_y}` / `${entity_z}` | Coordinates of the player |
+
+The trigger fires immediately after the block is broken but before the item drops. You can combine `who` with `block` conditions to target specific block types, or with `entity` filtering to target specific players.
+
+### Item Crafting (`item_craft`)
+
+Use `"who": "item_craft"` in `global.json` to trigger scripts when a player crafts an item in a crafting table. The crafted item is available for filtering, so you can target specific items being crafted.
+
+```json
+[
+  {
+    "if": {
+      "who": "item_craft",
+      "item": { "==": "minecraft:diamond_sword" }
+    },
+    "then": [
+      { "say": { "text": "${player} crafted a diamond sword!" } },
+      { "particle": { "type": "flame", "x": "${player_x}", "y": "${player_y}", "z": "${player_z}", "count": 20 } }
+    ]
+  },
+  {
+    "if": {
+      "who": "item_craft",
+      "item": { "==": "minecraft:netherite_pickaxe" }
+    },
+    "then": [
+      { "say": { "text": "Powerful netherite pickaxe crafted by ${player}!" } },
+      { "effect": { "add": "strength", "target": "${player}", "duration": 200 } }
+    ]
+  }
+]
+```
+
+**Item crafting trigger parameters:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `who` | `string` | Must be `"item_craft"` |
+| `item` | `object` | (Optional) Filter by crafted item, e.g. `{ "==": "minecraft:diamond_sword" }` |
+| `entity` | `string` | (Optional) Filter by player name or UUID to trigger only for a specific player |
+
+**Available placeholders:**
+
+| Placeholder | Description |
+|-------------|-------------|
+| `${player}` | Name of the player who crafted the item |
+| `${player_x}` / `${player_y}` / `${player_z}` | Coordinates of the player |
+
+The trigger fires after the item is crafted and added to the player's inventory. You can combine `who` with `item` conditions to target specific crafted items, or with `entity` filtering to target specific players.
+
+### `query` vs `calc` - What's the Difference?
 
 Both are used to check variable values, but they serve different purposes:
 
@@ -625,16 +1058,16 @@ Both are used to check variable values, but they serve different purposes:
 
 > *"If `query` seems too simple for you, you can use `calc` with advanced functions such as multiplication, division, addition, subtraction, exponentiation, etc."*
 
-#### `query` — Simple Variable Check
+#### `query` - Simple Variable Check
 
 Compares a world variable directly with a number or operator object.
 
-**Form 1 — Object (single variable):**
+**Form 1 - Object (single variable):**
 ```json
 { "query": { "global_atmosphere": { ">=": 10 } } }
 ```
 
-**Form 2 — Array (computed value vs threshold):**
+**Form 2 - Array (computed value vs threshold):**
 ```json
 { "query": [
     { "random": [{ "from": 0 }, { "to": 1 }, { "numbers_after_comma": 2 }] },
@@ -650,7 +1083,7 @@ Compares a world variable directly with a number or operator object.
 { "query": { "entity_disease_progress": { ">": 0 } } }
 ```
 
-#### `calc` — Mathematical Expression Evaluation
+#### `calc` - Mathematical Expression Evaluation
 
 Evaluates an expression string (with `${variable}` placeholders substituted) and compares the result.
 
@@ -682,19 +1115,223 @@ Evaluates an expression string (with `${variable}` placeholders substituted) and
 | `block` | `object` | `{ "block": { "==": "minecraft:furnace" } }` | Matches a specific block ID (used with `who: "block"`) |
 | `lit` | `boolean` | `{ "lit": true }` | Checks if block state has `lit` property |
 | `entity` | `object` / `array` | `{ "entity": { "==": "player" } }` | Checks entity type (`==` or `!=`) |
-| `item` | `object` / `string` | `{ "item": { "==": "minecraft:diamond" } }` | Checks item in player's main hand |
+| `item` | `object` / `string` | `{ "item": { "==": "minecraft:diamond" } }` | Checks item in any entity's hand (see below) |
 | `query` | `object` / `array` | `{ "query": { "global_atmosphere": { ">=": 10 } } }` | Simple variable comparison |
 | `calc` | `object` | `{ "calc": { "expression": "${x} + 1", ">=": 5 } }` | Math expression evaluation + comparison |
 | `timeCycles` | `object` | `{ "timeCycles": { "now": "isNewDay" } }` | Checks if a new Minecraft day has started |
-| `weather` | `string` | `{ "weather": "clear" }` | Checks weather: `clear`, `rain`, `thunder` |
-| `time_check` | `object` | `{ "time_check": { "ago": "second", "time": 100 } }` | Checks time since rain started |
+| `time_check` | `object` | `{ "time_check": { "ago": "second", "time": 100 } }` | Checks elapsed time |
 | `var` | `object` | `{ "var": "${heat}", ">": 100 }` | Shorthand variable check (nested `If`) |
-| `super` | `boolean` | `{ "super": true }` | Marks script as "super" priority |
+| `super` | `boolean` / `number` / `string` | `{ "super": true }` or `{ "super": 1 }` - 20x speed (every 0.05s)<br> `{ "super": 2 }` or `{ "super": "True" }` - 10x speed (every 0.1s)<br> `{ "super": 3 }` or `{ "super": "Ultimate" }` - ~7x speed (every 0.15s) | Marks script as priority. Higher values = faster condition checks |
+| `limited_response` | `number` / `object` | `{ "limited_response": 3 }` | Limits how many times a script's actions can execute (see below) |
+| `keyPress` | `string` / `array` / `object` | `{ "keyPress": "CapsLock" }` | Checks if a keyboard key or mouse input is active (see below) |
 
 **Comparison operators supported in condition values:**
-* `>=`, `>`, `<=`, `<` — numeric comparisons
-* `==`, `!=` — equality / inequality
-* Array form `[ { "from": 0 }, { "to": 100 } ]` — range check (value is between `from` and `to` inclusive)
+* `>=`, `>`, `<=`, `<` - numeric comparisons
+* `==`, `!=` - equality / inequality
+* Array form `[ { "from": 0 }, { "to": 100 } ]` - range check (value is between `from` and `to` inclusive)
+
+### `limited_response` - Limit Script Executions
+
+Limits how many times a script's actions can execute. Once the limit is reached, the script stops running entirely. The limit is tracked per script `id` and persists until the world is reloaded.
+
+Simple form - specify the number of executions directly (default is `1`):
+
+```json
+{
+  "id": "one_time_message",
+  "if": {
+    "who": "entity",
+    "entity": { "==": "player" },
+    "block": {
+      "coordinates_1": ["~", "~-1", "~"],
+      "this": "water"
+    },
+    "limited_response": 1
+  },
+  "then": [
+    { "say": "You stepped in water! (only shown once)" }
+  ]
+}
+```
+
+Execute 5 times:
+
+```json
+{
+  "id": "five_times",
+  "if": {
+    "who": "entity",
+    "entity": { "==": "player" },
+    "limited_response": 5
+  },
+  "then": [
+    { "say": "This message appears up to 5 times!" }
+  ]
+}
+```
+
+Object form - use `times` or `count` for clarity:
+
+```json
+{
+  "if": {
+    "who": "entity",
+    "limited_response": { "times": 3 }
+  },
+  "then": [
+    { "say": "Appears 3 times" }
+  }
+}
+```
+
+If `limited_response` is present but no number is specified, the default limit is `1` (the action runs once and then stops).
+
+### `item` - Check Item in Entity's Hand
+
+Checks what item any `LivingEntity` (players, mobs, animals) is holding. By default checks the main hand. Use the `hand` field to check the off-hand:
+
+```json
+{
+  "if": {
+    "who": "entity",
+    "entity": { "==": "zombie" },
+    "item": { "==": "minecraft:iron_sword" }
+  },
+  "then": [
+    { "say": "Zombie holds an iron sword!" }
+  ]
+}
+```
+
+Check the off-hand instead:
+
+```json
+{
+  "if": {
+    "who": "entity",
+    "item": { "hand": "offhand", "==": "minecraft:shield" }
+  },
+  "then": [
+    { "say": "Entity has a shield in off-hand!" }
+  ]
+}
+```
+
+The `hand` field accepts `"main"` (default) or `"off"` / `"offhand"`. Works with all comparison operators: `==`, `!=`, and resource selectors like `{"==": ["minecraft:iron_sword", "minecraft:diamond_sword"]}`.
+
+### Coordinate shorthand in `coordinates_1`
+
+When specifying coordinates relative to an entity or block, three formats are supported:
+
+| Format | Meaning | Example |
+|--------|---------|---------|
+| `"~"` | Same as entity/block position | `"~"` → current X |
+| `"~N"` | Relative offset (like Minecraft commands) | `"~-1"` → current Y − 1 |
+| `{"~": "N"}` | Object-style relative offset | `{"~": "-2"}` → current Z − 2 |
+| `"100"` | Absolute coordinate | `"100"` → exactly 100 |
+
+```json
+{
+  "if": {
+    "who": "entity",
+    "entity": { "==": "player" },
+    "block": {
+      "coordinates_1": ["~", "~-1", "~"],
+      "this": "water"
+    }
+  },
+  "then": [{ "say": "Player is standing in water!" }]
+}
+```
+
+### Auto `minecraft:` prefix
+
+When checking blocks, entities, items, or effects, if the ID does not contain a colon (`:`), the engine automatically prepends `minecraft:`. This means `"water"` is treated as `"minecraft:water"`, `"cow"` as `"minecraft:cow"`, etc.
+
+### Block check with `this`
+
+In block conditions, `this` is an alias for `==`. Use it when `coordinates_1` is also present to avoid key conflicts:
+
+```json
+{
+  "block": {
+    "coordinates_1": ["~", "~-1", "~"],
+    "this": "lava"
+  }
+}
+```
+
+### Lightning bolt block detection
+
+When the entity is a `lightning_bolt`, the block check automatically falls back to the block **below** and then **above** the lightning's position if the exact position does not match. This makes it easy to detect what block lightning struck.
+
+### `or` - Logical OR in conditions
+
+Combine multiple conditions with `or` - the condition passes if any sub-condition matches:
+
+```json
+{
+  "if": {
+    "or": [
+      { "var": "global_heat", ">": 100 },
+      { "var": "global_temperature", ">": 200 }
+    ]
+  }
+}
+```
+
+### `was_hit` - Projectile hit check
+
+Check whether a projectile hit a specific entity or block type:
+
+```json
+{
+  "If": {
+    "was_hit": {
+      "entity": { "==": "zombie" }
+    }
+  }
+}
+```
+
+Use `"any"` in projectile hit selectors to match any entity or block type. The `"was_hit"` marker checks only that a hit occurred, regardless of target type:
+
+```json
+{ "was_hit": { "any": { "==": "was_hit" } } }
+```
+
+### `died_of` - Death cause check
+
+In death events, check the cause of death with `died_of`. Supported values: `"explosion"`, `"fall"`, `"fire"`, `"projectile"`, `"drowning"`, or any damage type ID:
+
+```json
+{
+  "If": {
+    "entity": [{ "==": "player", "died_of": "explosion" }]
+  }
+}
+```
+
+### `query` array syntax
+
+The `query` condition supports a compact array format: `[variable, operator, value]`:
+
+```json
+{
+  "if": {
+    "query": ["global_heat", ">", 50]
+  }
+}
+```
+
+### `time_check.ago` - Elapsed time
+
+Check elapsed time using `time_check` with `ago` and `time`. The `ago` field specifies the time unit:
+
+| Unit value | Meaning |
+|------------|---------|
+| `"second"`, `"seconds"`, `"sec"` | Time in seconds (converted to ticks: `time × 20`) |
+| `"tick"`, `"ticks"` | Time in ticks (1 tick = 1/20 second) |
 
 ---
 
@@ -705,20 +1342,21 @@ Actions are executed when conditions pass. They can be a single object or an arr
 | Action | Type | Example | Description |
 |--------|------|---------|-------------|
 | `explosion` | `object` | `{ "explosion": { "radius": 4.0, "fire": false } }` | Creates an explosion at entity/block position |
-| `summon` | `object` | `{ "summon": { "type": "minecraft:zombie", "count": 1 } }` | Spawns an entity |
+| `summon` | `object` | `{ "summon": { "type": "minecraft:zombie", "count": 1, "path": "frfr", "speed": 0.3 } }` | Spawns an entity, optionally moving it along a path |
 | `damage` | `number` | `{ "damage": 5.0 }` | Deals magic damage to the entity |
 | `effect` | `object` | `{ "effect": { "id": "minecraft:regeneration", "duration": 100, "amplifier": 1 } }` | Applies a potion effect |
 | `command` | `string` | `{ "command": "give @s minecraft:diamond 1" }` | Executes a server command |
 | `sound` | `object` | `{ "sound": { "id": "minecraft:entity.experience_orb.pickup", "volume": 1.0, "pitch": 1.0 } }` | Plays a sound |
 | `particle` | `object` | `{ "particle": { "type": "minecraft:flame", "count": 10, "speed": 0.1 } }` | Spawns particles |
 | `say` / `message` | `object` | `{ "say": { "text": "Atmosphere: ${global_atmosphere}" } }` | Sends chat message to all players (supports `${variables}`) |
+| `wait` / `delay` | `int` or `string` | `{ "wait": "2s" }` | Pauses execution between actions; accepts ticks, `"5s"` (seconds), `"1m"` (minutes), `"100t"` (ticks) |
 | `add` | `object` | `{ "add": { "global_atmosphere": 1.0 } }` | Adds value to a variable (if result ≤ 0, variable is removed) |
 | `set` | `object` / `array` | `{ "set": { "has_right_arm": 3.0 } }` | Sets a variable value |
 | `set` (blocks) | `array` | See below | Sets a single block or fills an area |
 | `tp` | `object` | See below | Teleports an entity |
 | `run` | `array` | `{ "run": [ { "command": "..." }, { "command": "..." } ] }` | Runs multiple actions in sequence |
 
-### `set` — Blocks (Single Block or Fill Area)
+### `set` - Blocks (Single Block or Fill Area)
 
 **A) Single block (`mode_type: "set_block"`):**
 ```json
@@ -762,11 +1400,11 @@ Actions are executed when conditions pass. They can be a single object or an arr
 Minecraft block, item, and entity IDs may omit the namespace: `"dirt"` is treated as `"minecraft:dirt"`. IDs with an explicit namespace, such as `"modid:custom_block"`, are matched as written.
 
 **Fill `tests` fields:**
-* `isAir` — `true`/`false`, only modify blocks matching air condition
-* `type` — `destroy`, `keep`, `replace`
-* `filter` — block ID filter (only blocks matching this ID are affected)
+* `isAir` - `true`/`false`, only modify blocks matching air condition
+* `type` - `destroy`, `keep`, `replace`
+* `filter` - block ID filter (only blocks matching this ID are affected)
   
-### `tp` — Teleport Entity
+### `tp` - Teleport Entity
 
 **A) Simple teleport:**
 ```json
@@ -795,6 +1433,157 @@ Minecraft block, item, and entity IDs may omit the namespace: `"dirt"` is treate
 }
 ```
 *1 tick = 1/20 second. `return_delay_ticks: 60` = 3 seconds.*
+
+`revive_teleport` also restores health, clears fire, and switches spectator mode back to survival.
+
+**C) Teleport to another dimension:**
+```json
+{
+    "tp": {
+        "dimension": "end",
+        "mode": [
+            { "mode_type": "teleport", "coordinates": [100, 64, 0] }
+        ]
+    }
+}
+```
+
+`dimension` is optional. If omitted, the entity stays in the dimension it is in when the teleport action runs, including after a delay. Use `overworld`, `nether`, or `end` for the vanilla dimensions, or a full dimension ID such as `minecraft:the_end` or `example:moon`.
+
+### `${player}` placeholder
+
+In `say` text and other formatted script text, `${player}` resolves to the name of the entity that triggered the action. In `command` actions, `${player}` and `$player` are both replaced with that entity's name:
+
+```json
+{ "command": "give ${player} diamond 1" }
+```
+
+### `summon` - Path Movement
+
+The `summon` action supports optional `path` and `speed` parameters to make spawned entities walk along a custom trajectory.
+
+```json
+{
+    "summon": {
+        "type": "minecraft:zombie",
+        "count": 1,
+        "path": "frfrfrfr",
+        "speed": 0.3
+    }
+}
+```
+
+**Path format:**
+
+A string of direction characters. Each character moves the entity one block in that direction.
+
+| Character | Direction |
+|-----------|-----------|
+| `l` / `L` | Left (West, -X) |
+| `r` / `R` | Right (East, +X) |
+| `u` / `U` | Up (+Y) |
+| `d` / `D` | Down (-Y) |
+| `f` / `F` | Forward (South, -Z) |
+| `b` / `B` | Backward (North, +Z) |
+
+**Repeat syntax:**
+
+Prefix a direction with `Nx` to repeat it N times. For example, `4xL` moves 4 blocks left.
+
+**Examples:**
+
+* `"l,u"` - moves left, then up
+* `"rlllr4xLudd"` - right, left, left, left, right, then 4 left, up, down, down
+* `"frfrfrfr"` - moves diagonally forward-right
+* `"4xf2xr"` - moves 4 blocks forward, then 2 blocks right
+
+**Speed:**
+
+The `speed` parameter controls walking speed as a multiplier. Default is `0.25`. Higher values make the entity walk faster.
+
+**After path behavior:**
+
+The `after_path` parameter controls what the entity does after completing its path. Default is `"stop"`.
+
+| Value | Behavior |
+|-------|----------|
+| `"stop"` | Entity stops moving after the path |
+| `"wander"` | Entity resumes normal AI behavior after the path |
+| `"loop"` | Entity repeats the path from the beginning indefinitely |
+
+**Example - looping path:**
+
+```json
+{
+    "summon": {
+        "type": "minecraft:zombie",
+        "path": "frfr",
+        "speed": 0.3,
+        "after_path": "loop"
+    }
+}
+```
+
+The entity walks using Minecraft's navigation system, so it avoids obstacles and follows terrain.
+
+### `wait` / `delay` - Pause between actions
+
+Insert a `wait` or `delay` action anywhere in a `then` array to pause execution before the next action. The pause supports the same time units as `eat_duration`:
+
+| Format | Example | Meaning |
+|--------|---------|---------|
+| Plain number | `{ "wait": 100 }` | 100 ticks (5 seconds) |
+| Seconds | `{ "wait": "2s" }` | 2 seconds |
+| Minutes | `{ "delay": "1m" }` or `{ "delay": "1min" }` | 1 minute |
+| Ticks (explicit) | `{ "wait": "40t" }` | 40 ticks |
+
+**Example - delayed explosion:**
+
+```json
+{
+  "then": [
+    { "say": { "text": "Get ready..." } },
+    { "wait": "2s" },
+    { "say": { "text": "3..." } },
+    { "wait": "1s" },
+    { "say": { "text": "2..." } },
+    { "wait": "1s" },
+    { "say": { "text": "1..." } },
+    { "wait": "1s" },
+    { "explosion": { "radius": 5.0, "fire": true } }
+  ]
+}
+```
+
+**Example - delayed teleport:**
+
+```json
+{
+  "then": [
+    { "say": { "text": "Teleporting in 3 seconds..." } },
+    { "delay": "3s" },
+    { "tp": { "mode": [{ "mode_type": "teleport", "coordinates": [100, 64, 200] }] } }
+  ]
+}
+```
+
+When a `then` array contains `wait` or `delay`, the actions are executed sequentially across server ticks. Actions before the first wait execute immediately; after each wait, the next action waits for the specified duration.
+
+### `If`/`Then` inside `then`
+
+You can nest conditional execution directly inside `then` using `If`/`Then`:
+
+```json
+{
+  "then": [
+    {
+      "If": { "var": "global_health", "<": 20 },
+      "Then": [{ "effect": { "type": "speed", "duration": 100 } }]
+    }
+  ]
+}
+```
+
 ---
 
 ## 7. Variables and Placeholders
@@ -983,8 +1772,203 @@ Options for each `mobs.json` entry:
 | `spawn_egg_background_color`, `spawn_egg_highlight_color` | `#D29B54`, `#F5E9CE` | Six-digit RGB hex colors (`#RRGGBB`, `RRGGBB`, or `0xRRGGBB`) for the egg's two tinted layers. |
 | `detection_range` | `16` | Radius in blocks for a configured `trigger.detected` condition. |
 | `trigger_cooldown_ticks` | `20` | Minimum ticks between executions of a mob's `then` actions while its detected entity remains nearby. |
+| `intelligence` | `0.0` | Shooting accuracy bonus from `0.0` (no bonus) to `0.9` (maximum accuracy). Reduces the `inaccuracy` value in `Shoot` actions: `finalInaccuracy = baseInaccuracy * (1.0 - intelligence)`, clamped to a minimum of `0.1`. For example, `intelligence: 0.5` halves the inaccuracy, making the mob shoot twice as accurately. |
+| `animation_speed` | `1.0` | Multiplier for all mob animation speeds. Value of `1.0` is normal speed, `1.5` plays animations 1.5× faster, `0.5` plays them half speed. Affects idle, walk, and attack animations. |
+| `drop_table` | *(none)* | Array of drop entries - each entry defines an item, drop chance, and quantity range. See [Mob Drop Table](#mob-drop-table-drop_table) below. |
 
 Set both `can_move` and `has_gravity` to `false` for a stationary mob that hovers at the height where it was spawned. Spawn mobs with `/summon radlink:<id>`; natural spawn rules are not generated.
+
+### Mob Drop Table (`drop_table`)
+
+Define what items a mob drops when killed using the `drop_table` field in `mobs.json`. Each entry specifies an item, a drop chance (0.0–1.0), and an optional quantity range. You can also add XP (experience) drops using the `"type": "xp"` entry type.
+
+**Item drop parameters:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `item` / `id` | `string` | Item registry ID, e.g. `"minecraft:iron_ingot"` or `"radlink:custom_item"`. |
+| `chance` | `number` | Drop probability from `0.0` (never) to `1.0` (always). Defaults to `1.0`. |
+| `count` | `int` or `[int, int]` | Number of items dropped. A single number drops that exact amount. An array `[min, max]` drops a random amount between min and max (inclusive). Defaults to `1`. |
+
+**XP drop parameters:**
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `type` | `string` | Set to `"xp"` or `"experience"` to define an XP drop entry. |
+| `count` | `int` or `[int, int]` | Amount of XP dropped. A single number drops that exact amount. An array `[min, max]` drops a random amount between min and max (inclusive). Defaults to `0` (no XP dropped). |
+| `unit` | `string` | XP unit type: `"points"` (XP points, default) or `"levels"` (Minecraft experience levels). When set to `"levels"`, the `count` value is converted to XP points using Minecraft's level formula. |
+| `chance` | `number` | Drop probability from `0.0` (never) to `1.0` (always). Defaults to `1.0`. |
+
+**Drop table example (items only):**
+
+```json
+{
+  "id": "heat_core",
+  "name": "Heat Core",
+  "max_health": 40,
+  "behavior": "neutral",
+  "drop_table": [
+    {
+      "item": "minecraft:iron_ingot",
+      "chance": 1.0,
+      "count": [1, 3]
+    },
+    {
+      "item": "minecraft:gold_nugget",
+      "chance": 0.5,
+      "count": 2
+    },
+    {
+      "item": "minecraft:blaze_rod",
+      "chance": 0.1
+    }
+  ]
+}
+```
+
+**Drop table example (items + XP):**
+
+```json
+{
+  "id": "heat_core",
+  "name": "Heat Core",
+  "max_health": 40,
+  "behavior": "neutral",
+  "drop_table": [
+    {
+      "item": "minecraft:iron_ingot",
+      "chance": 1.0,
+      "count": [1, 3]
+    },
+    {
+      "type": "xp",
+      "count": [10, 30],
+      "unit": "points",
+      "chance": 1.0
+    },
+    {
+      "type": "xp",
+      "count": 1,
+      "unit": "levels",
+      "chance": 0.3
+    }
+  ]
+}
+```
+
+In this example, the Heat Core always drops 1–3 iron ingots, always drops 10–30 XP points, and has a 30% chance to drop 1 experience level (which equals a certain number of XP points based on the player's current level).
+
+Dropped items appear as entity drops at the mob's death location and can be picked up by nearby players. XP drops appear as experience orbs that the player can collect by walking over them.
+
+**Looting support:** If the mob is killed by a player holding a weapon enchanted with Looting, the drop chance for each entry is increased by 1% per Looting level (e.g., Looting III adds 3% to every drop chance, capped at 100%). This matches vanilla Minecraft's Looting behavior and applies to both item and XP drops.
+
+### Keyboard and Mouse Input (`keyPress`)
+
+Checks whether the player is holding a keyboard or mouse button, or has just scrolled the mouse wheel. Works in any condition block (`if`) where an entity (player) is available.
+
+**Supported keys:**
+
+| Key name | Description |
+|----------|-------------|
+| `a` – `z` | Any letter of the English alphabet (case-insensitive) |
+| `0` – `9` | Number keys |
+| `f1` – `f25` | Function keys |
+| `left_control` | Left Ctrl key |
+| `right_control` | Right Ctrl key |
+| `control` | Either Ctrl key (left or right) |
+| `left_shift`, `right_shift` | Individual Shift keys |
+| `shift` | Either Shift key |
+| `left_alt` | Left Alt key |
+| `right_alt`, `altGr`, `alt_gr` | Right Alt key, including the AltGr aliases |
+| `alt` | Either Alt key (left or right) |
+| `left_super`, `right_super`, `super` | System/Windows (or Command) keys |
+| `tab` | Tab key |
+| `caps_lock` | Caps Lock key |
+| `escape`, `enter`, `space`, `backspace` | Main control keys |
+| `insert`, `delete`, `home`, `end`, `page_up`, `page_down` | Navigation keys |
+| `left`, `right`, `up`, `down` | Arrow keys |
+| `print_screen`, `scroll_lock`, `pause`, `num_lock`, `menu` | Other standard keys |
+| `apostrophe`, `comma`, `minus`, `period`, `slash`, `semicolon`, `equal`, `left_bracket`, `backslash`, `right_bracket`, `grave_accent` | Punctuation keys |
+| `kp_0` – `kp_9`, `kp_decimal`, `kp_divide`, `kp_multiply`, `kp_subtract`, `kp_add`, `kp_enter`, `kp_equal` | Numeric keypad keys |
+| `m1` – `m8` | Mouse buttons 1–8 (`m1` is left, `m2` is right, `m3` is middle; extra buttons depend on the mouse) |
+| `scroll_up`, `scroll_down` | Vertical mouse-wheel movement; stays active briefly so server-side scripts can detect it |
+| `scroll_left`, `scroll_right` | Horizontal mouse-wheel movement, when supported by the mouse |
+
+Mouse button aliases include `mouse1`–`mouse8`, `left_mouse`, `right_mouse`, and `middle_mouse`. Keypad aliases include `numlock` for `num_lock` and `divide`/`keypad_divide`/`numpad_divide` for `kp_divide`; `slash` refers to the slash key on the main keyboard.
+
+**Simple form - check one key:**
+
+```json
+{
+  "if": {
+    "who": "entity",
+    "entity": { "==": "player" },
+    "keyPress": "m1"
+  },
+  "then": [
+    { "say": "Left mouse button is pressed!" }
+  ]
+}
+```
+
+**Detect a mouse-wheel scroll:**
+
+```json
+{
+  "if": {
+    "who": "entity",
+    "entity": { "==": "player" },
+    "keyPress": "scroll_up"
+  },
+  "then": [
+    { "say": "The mouse wheel was scrolled up!" }
+  ]
+}
+```
+
+**Check with comparison operators:**
+
+```json
+{
+  "if": {
+    "who": "entity",
+    "keyPress": { "==": "control" }
+  },
+  "then": [
+    { "say": "Ctrl is held!" }
+  ]
+}
+```
+
+**Check multiple keys (any one pressed):**
+
+```json
+{
+  "if": {
+    "who": "entity",
+    "keyPress": ["a", "b", "c"]
+  },
+  "then": [
+    { "say": "A, B, or C is pressed!" }
+  ]
+}
+```
+
+**Negation - check a key is NOT pressed:**
+
+```json
+{
+  "if": {
+    "who": "entity",
+    "keyPress": { "!=": "shift" }
+  },
+  "then": [
+    { "say": "Shift is NOT pressed" }
+  ]
+}
+```
+
+Key names are case-insensitive: `"CapsLock"`, `"caps_lock"`, and `"CAPS_LOCK"` all work; `"altGr"` and `"alt_gr"` both match the right Alt key. Mouse scroll names are `scroll_up`, `scroll_down`, `scroll_left`, and `scroll_right`; each is a short pulse rather than a held input. When you use `"control"`, `"shift"`, `"alt"`, or `"super"` without specifying left/right, the condition is true if either side is pressed.
 
 ### Add mob triggers and actions
 
@@ -1005,6 +1989,7 @@ Mobs can detect nearby entities and run actions from their own `mobs.json` entry
         "projectile": "minecraft:arrow",
         "in": "trigger",
         "speed": 1.5,
+        "damage": 2.0,
         "inaccuracy": 1.0
       }
     }
@@ -1012,7 +1997,44 @@ Mobs can detect nearby entities and run actions from their own `mobs.json` entry
 }
 ```
 
-`animation` plays the mob's configured `attack_animation`; `sound` accepts a sound ID (including the shorthand `arrow.shoot`) or an object such as `{ "id": "minecraft:entity.arrow.shoot", "volume": 1, "pitch": 1 }`. `Shoot` creates the specified vanilla projectile, assigns the custom mob as its owner, and aims it at the detected entity when `"in": "trigger"` is set. Other `then` entries are processed by RadLink's regular script action engine.
+`animation` plays the mob's configured `attack_animation`; `sound` accepts a sound ID (including the shorthand `arrow.shoot`) or an object such as `{ "id": "minecraft:entity.arrow.shoot", "volume": 1, "pitch": 1 }`. `Shoot` creates the specified vanilla projectile, assigns the custom mob as its owner, and aims it at the detected entity when `"in": "trigger"` is set. The `damage` field sets the **final damage** the projectile deals (for `AbstractArrow`-based projectiles like arrows, the internal `baseDamage` is automatically divided by `speed` so that `speed × baseDamage = damage`). Other `then` entries are processed by RadLink's regular script action engine.
+
+### Add visibility conditions (`if`)
+
+Before running the `then` actions, the mob can check a visibility condition with `"if"`. This lets you require line-of-sight to the target or allow the mob to see through walls:
+
+```json
+{
+  "detection_range": 16,
+  "trigger_cooldown_ticks": 20,
+  "trigger": {
+    "detected": { "type": "minecraft:zombie" }
+  },
+  "if": {
+    "see": "trigger"
+  },
+  "then": [
+    { "animation": "attack" },
+    { "sound": "arrow.shoot" },
+    {
+      "Shoot": {
+        "projectile": "minecraft:arrow",
+        "in": "trigger",
+        "speed": 1.5,
+        "damage": 2.0,
+        "inaccuracy": 1.0
+      }
+    }
+  ]
+}
+```
+
+| Condition | Behavior |
+|-----------|----------|
+| `"see": "trigger"` | Requires clear line-of-sight to the detected entity. The mob will not act if walls or other blocks block the view. |
+| `"see": { "target": "trigger", "throughWalls": true }` | Allows the mob to see the target through walls. The actions will run even if there is no direct line-of-sight. |
+
+The `"if"` block is optional. When omitted, the mob runs its actions whenever the trigger condition is met, regardless of visibility.
 
 ### Import a Blockbench model
 

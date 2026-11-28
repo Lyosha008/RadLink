@@ -3,10 +3,12 @@ package org.Lyosha008.radlink;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleType;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -24,6 +26,7 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -39,34 +42,71 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.entity.ai.navigation.PathNavigation;
 import net.minecraftforge.registries.ForgeRegistries;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+@SuppressWarnings("deprecation")
 public class ScriptEngine {
     private static final Logger LOGGER = LogManager.getLogger();
     private static final Set<String> invalidTimeCyclesLogged = new HashSet<>();
     private static boolean isNewDayThisTick = false;
     private static long lastProcessedTick = -1;
-    public static long rainStartTick = -1;
 
     private static final Map<UUID, Long> playerDeathTracker = new HashMap<>();
     private static final long DEATH_EVENT_DEBOUNCE_TICKS = 5;
+
+    private static final Map<String, Integer> limitedResponseCount = new HashMap<>();
+
+    private static final Map<String, Boolean> areaStateTracker = new HashMap<>();
+    private static final Map<String, String> equipStateTracker = new HashMap<>();
+    private static final Map<UUID, Double> lastDamageTracker = new HashMap<>();
+
+    private static final java.util.Map<UUID, PendingActionQueue> pendingActionQueues = new java.util.HashMap<>();
+
+    private static class PendingActionQueue {
+        final JsonArray actions;
+        final ServerLevel level;
+        final BlockPos pos;
+        final Entity entity;
+        final CustomDefinitions.CustomScriptDefinition script;
+        final boolean isCustomScript;
+        int currentIndex;
+        int ticksRemaining;
+
+        PendingActionQueue(JsonArray actions, ServerLevel level, BlockPos pos, Entity entity,
+                                                                      CustomDefinitions.CustomScriptDefinition script,
+                                                                      boolean isCustomScript) {
+            this.actions = actions;
+            this.level = level;
+            this.pos = pos;
+            this.entity = entity;
+            this.script = script;
+            this.isCustomScript = isCustomScript;
+            this.currentIndex = 0;
+            this.ticksRemaining = 0;
+        }
+    }
 
     public static void resetCaches() {
         invalidTimeCyclesLogged.clear();
         isNewDayThisTick = false;
         lastProcessedTick = -1;
-        rainStartTick = -1;
         playerDeathTracker.clear();
+        limitedResponseCount.clear();
+        areaStateTracker.clear();
+        equipStateTracker.clear();
+        lastDamageTracker.clear();
     }
 
     public static void processDeathEvents(ServerPlayer player, DamageSource source) {
@@ -102,6 +142,7 @@ public class ScriptEngine {
         }
     }
 
+    @SuppressWarnings("unchecked")
     public static boolean evaluateCondition(Map<String, Object> conditionMap, Player player) {
         if (conditionMap.containsKey("or")) {
             Object orObj = conditionMap.get("or");
@@ -133,23 +174,25 @@ public class ScriptEngine {
         return false;
     }
 
-    private static boolean checkNestedCondition(JsonObject varCheck, ServerLevel level, BlockPos pos,Entity entity,
-                                                                                    DamageSource damageSource) {
+    private static boolean checkNestedCondition(JsonObject varCheck, ServerLevel level,
+                                                                 BlockPos pos,Entity entity,DamageSource damageSource) {
         if (damageSource != null && varCheck.has("entity")) {
             JsonElement entElem = varCheck.get("entity");
             if (entElem.isJsonArray()) {
                 for (JsonElement elem : entElem.getAsJsonArray()) {
                     if (elem.isJsonObject() && checkDeathCondition(elem.getAsJsonObject(), entity, damageSource)) {
-                        return checkNestedCondition(varCheck, level, pos, entity, damageSource);
+                        return checkNestedCondition(varCheck, level, pos, entity);
                     }
                 }
                 return false;
             }
         }
-        return checkNestedCondition(varCheck, level, pos, entity, damageSource);
+        return checkNestedCondition(varCheck, level, pos, entity);
     }
 
-    private static boolean checkDeathCondition(JsonObject entityCondition, Entity entity, DamageSource damageSource) {
+    private static boolean checkDeathCondition(JsonObject entityCondition,
+                                                                              Entity entity,DamageSource damageSource) {
+
         if (entityCondition.has("==") && entityCondition.get("==").getAsString().equalsIgnoreCase("player")) {
             if (!(entity instanceof ServerPlayer)) return false;
 
@@ -175,15 +218,43 @@ public class ScriptEngine {
 
     public static boolean isSuperScript(JsonObject json) {
         if (json == null) return false;
-        if (json.has("super") && json.get("super").getAsBoolean()) return true;
+        if (json.has("super")) {
+            JsonElement superElem = json.get("super");
+            if (superElem.isJsonPrimitive()) {
+                com.google.gson.JsonPrimitive prim = superElem.getAsJsonPrimitive();
+                if (prim.isBoolean() && prim.getAsBoolean()) return true;
+                if (prim.isNumber()) {
+                    try {
+                        int level = prim.getAsInt();
+                        if (level >= 1 && level <= 3) return true;
+                    } catch (NumberFormatException e) {
+                        // ignore
+                    }
+                }
+            }
+        }
         if (json.has("if") && json.get("if").isJsonObject()) {
             JsonObject ifObj = json.getAsJsonObject("if");
-            return ifObj.has("super") && ifObj.get("super").getAsBoolean();
+            if (ifObj.has("super")) {
+                JsonElement superElem = ifObj.get("super");
+                if (superElem.isJsonPrimitive()) {
+                    com.google.gson.JsonPrimitive prim = superElem.getAsJsonPrimitive();
+                    if (prim.isBoolean() && prim.getAsBoolean()) return true;
+                    if (prim.isNumber()) {
+                        try {
+                            int level = prim.getAsInt();
+                            if (level >= 1 && level <= 3) return true;
+                        } catch (NumberFormatException e) {
+                            // ignore
+                        }
+                    }
+                }
+            }
         }
         return false;
     }
 
-    public static String formatTextWithVariables(String text, ServerLevel level, BlockPos pos, Entity entity) {
+    public static String formatTextWithVariables(String text,ServerLevel level,BlockPos pos,Entity entity) {
         if (text == null || !text.contains("$")) return text;
 
         Pattern pattern = Pattern.compile("\\$[{\\(]([^}\\)]+)[}\\)]");
@@ -194,6 +265,12 @@ public class ScriptEngine {
 
         while (matcher.find()) {
             String rawVarName = matcher.group(1);
+
+            if ("player".equalsIgnoreCase(rawVarName) && entity != null) {
+                matcher.appendReplacement(sb, Matcher.quoteReplacement(entity.getName().getString()));
+                continue;
+            }
+
             String resolvedKey = resolveVarName(rawVarName, level, pos, entity);
 
             Object val = vars.get(resolvedKey);
@@ -261,7 +338,41 @@ public class ScriptEngine {
         return false;
     }
 
-    public static void processWorldTick(ServerLevel level, CustomDefinitions.CustomScriptDefinition script) {
+    public static void processPendingActionQueues(ServerLevel level) {
+        pendingActionQueues.entrySet().removeIf(entry -> {
+            PendingActionQueue queue = entry.getValue();
+            if (queue.ticksRemaining > 0) {
+                queue.ticksRemaining--;
+                return false;
+            }
+            if (queue.currentIndex >= queue.actions.size()) {
+                return true;
+            }
+            JsonElement elem = queue.actions.get(queue.currentIndex);
+            if (elem.isJsonObject()) {
+                JsonObject action = elem.getAsJsonObject();
+                if ((action.has("wait") || action.has("delay")) && queue.currentIndex + 1 < queue.actions.size()) {
+                    JsonElement waitElem = action.has("wait") ? action.get("wait") : action.get("delay");
+                    int waitTicks = parseTimeWithUnit(waitElem);
+                    if (waitTicks > 0) {
+                        queue.ticksRemaining = waitTicks;
+                        queue.currentIndex++;
+                        return false;
+                    }
+                }
+                executSingleAction(action, queue.level, queue.pos, queue.entity, queue.isCustomScript);
+                queue.currentIndex++;
+                if (queue.currentIndex >= queue.actions.size()) {
+                    return true;
+                }
+            } else {
+                queue.currentIndex++;
+            }
+            return false;
+        });
+    }
+
+    public static void processWorldTick(ServerLevel level, CustomDefinitions.CustomScriptDefinition script, boolean isCustomScript){
         JsonObject ifObj = script.ifCondition();
         if (ifObj == null) return;
 
@@ -286,9 +397,9 @@ public class ScriptEngine {
 
                 variables.put(variableKey, (double) currentDay);
                 Radlink.saveWorldVariables(variables);
-                executeActions(script.thenActions(), level, null, null);
+                tryExecuteActions(script, script.thenActions(), level, null, null, isCustomScript);
             } else if (timeCycles.has("now") && checkConditions(ifObj, null, level, null, null)) {
-                executeActions(script.thenActions(), level, null, null);
+                tryExecuteActions(script, script.thenActions(), level, null, null, isCustomScript);
             }
             return;
         }
@@ -297,9 +408,29 @@ public class ScriptEngine {
             if (hasDeathCondition(ifObj)) return;
             for (Entity entity : level.getAllEntities()) {
                 if (checkConditions(ifObj, null, level, entity.blockPosition(), entity)) {
-                    executeActions(script.thenActions(), level, entity.blockPosition(), entity);
+                    tryExecuteActions(script, script.thenActions(), level, entity.blockPosition(), entity, isCustomScript);
                 }
             }
+            return;
+        }
+
+        if ("area".equalsIgnoreCase(who)) {
+            processAreaScripts(level, script, ifObj, isCustomScript);
+            return;
+        }
+
+        if ("equip".equalsIgnoreCase(who)) {
+            processEquipScripts(level, script, ifObj, isCustomScript);
+            return;
+        }
+
+        if ("damage".equalsIgnoreCase(who)) {
+            processDamageScripts(level, script, ifObj, isCustomScript);
+            return;
+        }
+
+        if ("join".equalsIgnoreCase(who) || "leave".equalsIgnoreCase(who) || "block_break".equalsIgnoreCase(who)
+                                                                                || "item_craft".equalsIgnoreCase(who)) {
             return;
         }
 
@@ -329,8 +460,8 @@ public class ScriptEngine {
 
                         if (loc.toString().equalsIgnoreCase(targetBlockId) ||
                                                                         loc.getPath().equalsIgnoreCase(targetBlockId)) {
-                            if (checkConditions(ifObj,state,level,pos,null)) executeActions(
-                                                                                   script.thenActions(),level,pos,null);
+                            if (checkConditions(ifObj,state,level,pos,null)) tryExecuteActions(script,
+                                                                                   script.thenActions(),level,pos,null, isCustomScript);
                         }
                     }
                 }
@@ -338,8 +469,417 @@ public class ScriptEngine {
         }
     }
 
+    private static void processAreaScripts(ServerLevel level, CustomDefinitions.CustomScriptDefinition script,
+                                                                      JsonObject ifObj, boolean isCustomScript) {
+        JsonObject areaDef = ifObj.has("area") && ifObj.get("area").isJsonObject()
+                ? ifObj.getAsJsonObject("area") : ifObj;
+
+        double minX = parseDouble(areaDef.get("min_x"));
+        double minY = parseDouble(areaDef.get("min_y"));
+        double minZ = parseDouble(areaDef.get("min_z"));
+        double maxX = parseDouble(areaDef.get("max_x"));
+        double maxY = parseDouble(areaDef.get("max_y"));
+        double maxZ = parseDouble(areaDef.get("max_z"));
+
+        if (minX > maxX) { double t = minX; minX = maxX; maxX = t; }
+        if (minY > maxY) { double t = minY; minY = maxY; maxY = t; }
+        if (minZ > maxZ) { double t = minZ; minZ = maxZ; maxZ = t; }
+
+        String scriptSig = getAreaScriptSignature(script, ifObj);
+
+        String entityFilter = ifObj.has("entity") ? ifObj.get("entity").getAsString() : "player";
+
+        List<Entity> entitiesToCheck = new java.util.ArrayList<>();
+        if ("player".equalsIgnoreCase(entityFilter)) {
+            entitiesToCheck.addAll(level.players());
+        } else if ("any".equalsIgnoreCase(entityFilter) || "all".equalsIgnoreCase(entityFilter)) {
+            level.getAllEntities().forEach(entitiesToCheck::add);
+        } else {
+            for (Entity e : level.getAllEntities()) {
+                ResourceLocation eid = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType());
+                if (eid != null && (eid.toString().equalsIgnoreCase(entityFilter) || eid.getPath()
+                                                                                     .equalsIgnoreCase(entityFilter))) {
+                    entitiesToCheck.add(e);
+                }
+            }
+        }
+
+        JsonObject thenObj = script.thenActions() != null && script.thenActions().isJsonObject()
+                ? script.thenActions().getAsJsonObject() : null;
+        boolean hasOnEnter = thenObj != null && thenObj.has("on_enter");
+        boolean hasOnLeave = thenObj != null && thenObj.has("on_leave");
+        boolean hasThen = thenObj != null && thenObj.has("then");
+
+        for (Entity entity : entitiesToCheck) {
+            if (!entity.isAlive()) continue;
+
+            String key = entity.getUUID() + ":" + scriptSig;
+            boolean wasInside = areaStateTracker.getOrDefault(key, false);
+
+            double ex = entity.getX();
+            double ey = entity.getY();
+            double ez = entity.getZ();
+
+            boolean isInside = ex >= minX && ex <= maxX && ey >= minY && ey <= maxY && ez >= minZ && ez <= maxZ;
+
+            if (isInside && !checkConditions(ifObj, null, level, entity.blockPosition(), entity)) {
+                isInside = false;
+            }
+
+            areaStateTracker.put(key, isInside);
+
+            if (isInside && !wasInside) {
+                if (hasOnEnter) {
+                    tryExecuteActions(script, thenObj.get("on_enter"), level, entity.blockPosition(), entity,
+                                                                                          isCustomScript);
+                } else if (hasThen) {
+                    tryExecuteActions(script, thenObj.get("then"), level, entity.blockPosition(), entity,
+                                                                                          isCustomScript);
+                }
+            } else if (!isInside && wasInside) {
+                if (hasOnLeave) {
+                    tryExecuteActions(script, thenObj.get("on_leave"), level, entity.blockPosition(), entity,
+                                                                                          isCustomScript);
+                }
+            }
+        }
+    }
+
+    private static String getAreaScriptSignature(CustomDefinitions.CustomScriptDefinition script,JsonObject ifObj){
+        StringBuilder sb = new StringBuilder();
+        if (ifObj.has("area") && ifObj.get("area").isJsonObject()) {
+            sb.append(ifObj.getAsJsonObject("area").toString());
+        } else {
+            sb.append(ifObj.toString());
+        }
+        return sb.toString();
+    }
+
+    private static double parseDouble(JsonElement elem) {
+        if (elem == null || elem.isJsonNull()) return 0.0;
+        return parseDouble(elem.getAsDouble());
+    }
+
+    private static void processEquipScripts(ServerLevel level, CustomDefinitions.CustomScriptDefinition script,
+                                                                      JsonObject ifObj, boolean isCustomScript) {
+        String entityFilter = ifObj.has("entity") ? ifObj.get("entity").getAsString() : "player";
+        String itemFilter = ifObj.has("item") ? ifObj.get("item").getAsString() : null;
+
+        List<LivingEntity> entitiesToCheck = new java.util.ArrayList<>();
+        if ("player".equalsIgnoreCase(entityFilter)) {
+            entitiesToCheck.addAll(level.players());
+        } else if ("any".equalsIgnoreCase(entityFilter) || "all".equalsIgnoreCase(entityFilter)) {
+            for (Entity e : level.getAllEntities()) {
+                if (e instanceof LivingEntity living) {
+                    entitiesToCheck.add(living);
+                }
+            }
+        } else {
+            for (Entity e : level.getAllEntities()) {
+                if (e instanceof LivingEntity living) {
+                    ResourceLocation eid = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType());
+                    if (eid != null && (eid.toString().equalsIgnoreCase(entityFilter) || eid.getPath()
+                                                                                     .equalsIgnoreCase(entityFilter))) {
+                        entitiesToCheck.add(living);
+                    }
+                }
+            }
+        }
+
+        JsonObject thenObj = script.thenActions() != null && script.thenActions().isJsonObject()
+                ? script.thenActions().getAsJsonObject() : null;
+        boolean hasEquip = thenObj != null && thenObj.has("equip");
+        boolean hasUnequip = thenObj != null && thenObj.has("unequip");
+
+        for (LivingEntity entity : entitiesToCheck) {
+            if (!entity.isAlive()) continue;
+
+            String currentArmor = getArmorSignature(entity, itemFilter);
+            String key = entity.getUUID() + ":" + script.id() + ":" + itemFilter;
+            String previousArmor = equipStateTracker.getOrDefault(key, "");
+
+            boolean wasEquipped = !previousArmor.isEmpty();
+            boolean isEquipped = !currentArmor.isEmpty();
+
+            equipStateTracker.put(key, currentArmor);
+
+            if (isEquipped && !wasEquipped) {
+                if (hasEquip) {
+                    tryExecuteActions(script, thenObj.get("equip"), level, entity.blockPosition(), entity,
+                                                                                          isCustomScript);
+                }
+            } else if (!isEquipped && wasEquipped) {
+                if (hasUnequip) {
+                    tryExecuteActions(script, thenObj.get("unequip"), level, entity.blockPosition(), entity,
+                                                                                          isCustomScript);
+                }
+            }
+        }
+    }
+
+    private static String getArmorSignature(LivingEntity entity, String itemFilter) {
+        Iterable<ItemStack> armorSlots = entity.getArmorSlots();
+        for (ItemStack stack : armorSlots) {
+            if (stack.isEmpty()) continue;
+            ResourceLocation itemId = BuiltInRegistries.ITEM.getKey(stack.getItem());
+            if (itemId == null) continue;
+            String idStr = itemId.toString();
+            if (itemFilter != null && !itemFilter.isEmpty()) {
+                if (idStr.equalsIgnoreCase(itemFilter) || itemId.getPath().equalsIgnoreCase(itemFilter)) {
+                    return idStr;
+                }
+            } else {
+                return idStr;
+            }
+        }
+        return "";
+    }
+
+    private static void processDamageScripts(ServerLevel level, CustomDefinitions.CustomScriptDefinition script,
+                                                                      JsonObject ifObj, boolean isCustomScript) {
+        String entityFilter = ifObj.has("entity") ? ifObj.get("entity").getAsString() : "player";
+
+        List<LivingEntity> entitiesToCheck = new java.util.ArrayList<>();
+        if ("player".equalsIgnoreCase(entityFilter)) {
+            entitiesToCheck.addAll(level.players());
+        } else if ("any".equalsIgnoreCase(entityFilter) || "all".equalsIgnoreCase(entityFilter)) {
+            for (Entity e : level.getAllEntities()) {
+                if (e instanceof LivingEntity living) {
+                    entitiesToCheck.add(living);
+                }
+            }
+        } else {
+            for (Entity e : level.getAllEntities()) {
+                if (e instanceof LivingEntity living) {
+                    ResourceLocation eid = BuiltInRegistries.ENTITY_TYPE.getKey(e.getType());
+                    if (eid != null && (eid.toString().equalsIgnoreCase(entityFilter) || eid.getPath()
+                                                                                     .equalsIgnoreCase(entityFilter))) {
+                        entitiesToCheck.add(living);
+                    }
+                }
+            }
+        }
+
+        JsonObject thenObj = script.thenActions() != null && script.thenActions().isJsonObject()
+                ? script.thenActions().getAsJsonObject() : null;
+        boolean hasOnTakeDamage = thenObj != null && thenObj.has("onTakeDamage");
+        boolean hasOnAttack = thenObj != null && thenObj.has("onAttack");
+
+        for (LivingEntity entity : entitiesToCheck) {
+            if (!entity.isAlive()) continue;
+
+            UUID entityUUID = entity.getUUID();
+            double currentHealth = entity.getHealth();
+            double lastHealth = lastDamageTracker.getOrDefault(entityUUID, (double)entity.getMaxHealth());
+
+            if (currentHealth < lastHealth) {
+                double damageTaken = lastHealth - currentHealth;
+                if (hasOnTakeDamage) {
+                    tryExecuteActions(script, thenObj.get("onTakeDamage"), level, entity.blockPosition(), entity,
+                                                                                          isCustomScript);
+                }
+            }
+
+            LivingEntity lastTarget = entity.getLastHurtByMob();
+            if (lastTarget != null && entity.getLastHurtByMobTimestamp() > 0) {
+                long ticksSinceAttack = entity.level().getGameTime() - entity.getLastHurtByMobTimestamp();
+                if (ticksSinceAttack < 20) {
+                    if (hasOnAttack) {
+                        tryExecuteActions(script, thenObj.get("onAttack"), level, entity.blockPosition(), entity,
+                                                                                          isCustomScript);
+                    }
+                }
+            }
+
+            lastDamageTracker.put(entityUUID, currentHealth);
+        }
+    }
+
+    public static void processJoinScripts(ServerPlayer player) {
+        if (player == null || player.level().isClientSide()) return;
+
+        Path worldDataDir = Radlink.resolveWorldDataDir();
+        if (worldDataDir == null) return;
+        List<CustomDefinitions.CustomScriptDefinition> scripts = CustomDefinitions.loadScripts(worldDataDir);
+
+        for (CustomDefinitions.CustomScriptDefinition script : scripts) {
+            JsonObject ifObj = script.ifCondition();
+            if (ifObj == null) continue;
+
+            String who = ifObj.has("who") ? ifObj.get("who").getAsString() : "";
+            if (!"join".equalsIgnoreCase(who)) continue;
+
+            if (checkConditions(ifObj, null, player.serverLevel(), player.blockPosition(), player)) {
+                tryExecuteActions(script, script.thenActions(), player.serverLevel(), player.blockPosition(), player,
+                                                                                          false);
+            }
+        }
+    }
+
+    public static void processLeaveScripts(ServerPlayer player) {
+        if (player == null) return;
+
+        Path worldDataDir = Radlink.resolveWorldDataDir();
+        if (worldDataDir == null) return;
+        List<CustomDefinitions.CustomScriptDefinition> scripts = CustomDefinitions.loadScripts(worldDataDir);
+
+        ServerLevel level = player.serverLevel();
+        if (level == null) return;
+
+        for (CustomDefinitions.CustomScriptDefinition script : scripts) {
+            JsonObject ifObj = script.ifCondition();
+            if (ifObj == null) continue;
+
+            String who = ifObj.has("who") ? ifObj.get("who").getAsString() : "";
+            if (!"leave".equalsIgnoreCase(who)) continue;
+
+            if (checkConditions(ifObj, null, level, player.blockPosition(), player)) {
+                tryExecuteActions(script, script.thenActions(), level, player.blockPosition(), player, false);
+            }
+        }
+    }
+
+    public static void processBlockBreakScripts(ServerPlayer player,Block block,BlockPos pos) {
+        if (player == null || player.level().isClientSide()) return;
+
+        Path worldDataDir = Radlink.resolveWorldDataDir();
+        if (worldDataDir == null) return;
+        List<CustomDefinitions.CustomScriptDefinition> scripts = CustomDefinitions.loadScripts(worldDataDir);
+
+        ServerLevel level = player.serverLevel();
+        if (level == null) return;
+
+        for (CustomDefinitions.CustomScriptDefinition script : scripts) {
+            JsonObject ifObj = script.ifCondition();
+            if (ifObj == null) continue;
+
+            String who = ifObj.has("who") ? ifObj.get("who").getAsString() : "";
+            if (!"block_break".equalsIgnoreCase(who)) continue;
+
+            if (checkConditions(ifObj, null, level, pos, player)) {
+                tryExecuteActions(script, script.thenActions(), level, pos, player, false);
+            }
+        }
+    }
+
+    public static void processCraftScripts(ServerPlayer player, ItemStack craftedStack) {
+        if (player == null || player.level().isClientSide()) return;
+
+        Path worldDataDir = Radlink.resolveWorldDataDir();
+        if (worldDataDir == null) return;
+        List<CustomDefinitions.CustomScriptDefinition> scripts = CustomDefinitions.loadScripts(worldDataDir);
+
+        ServerLevel level = player.serverLevel();
+        if (level == null) return;
+
+        BlockPos pos = player.blockPosition();
+        for (CustomDefinitions.CustomScriptDefinition script : scripts) {
+            JsonObject ifObj = script.ifCondition();
+            if (ifObj == null) continue;
+
+            String who = ifObj.has("who") ? ifObj.get("who").getAsString() : "";
+            if (!"item_craft".equalsIgnoreCase(who)) continue;
+
+            if (checkConditions(ifObj, null, level, pos, player)) {
+                tryExecuteActions(script, script.thenActions(), level, pos, player, false);
+            }
+        }
+    }
+
+    public static void processGuiOpenScripts(ServerPlayer player, String guiType) {
+        if (player == null || player.level().isClientSide()) return;
+
+        Path worldDataDir = Radlink.resolveWorldDataDir();
+        if (worldDataDir == null) return;
+        List<CustomDefinitions.CustomScriptDefinition> scripts = CustomDefinitions.loadScripts(worldDataDir);
+        ServerLevel level = player.serverLevel();
+        BlockPos pos = player.blockPosition();
+        String specificTrigger = "open_gui_" + guiType;
+
+        for (CustomDefinitions.CustomScriptDefinition script : scripts) {
+            JsonObject ifObj = script.ifCondition();
+            if (ifObj == null || !ifObj.has("who")) continue;
+
+            String who = ifObj.get("who").getAsString();
+            boolean matchingTrigger = "open_gui".equalsIgnoreCase(who)
+                || specificTrigger.equalsIgnoreCase(who)
+                || ("anvil".equalsIgnoreCase(guiType) && "open_gui_anvail".equalsIgnoreCase(who));
+            if (!matchingTrigger) continue;
+
+            if (checkConditions(ifObj, null, level, pos, player)) {
+                tryExecuteActions(script, script.thenActions(), level, pos, player, false);
+            }
+        }
+    }
+
+    private static int getLimitedResponseLimit(CustomDefinitions.CustomScriptDefinition script) {
+        if (script.ifCondition() == null) return -1;
+        JsonObject ifObj = script.ifCondition();
+        if (ifObj.has("limited_response")) {
+            JsonElement elem = ifObj.get("limited_response");
+            if (elem.isJsonPrimitive()) {
+                return elem.getAsInt();
+            }
+            if (elem.isJsonObject()) {
+                JsonObject lrObj = elem.getAsJsonObject();
+                if (lrObj.has("times")) {
+                    return lrObj.get("times").getAsInt();
+                }
+                if (lrObj.has("count")) {
+                    return lrObj.get("count").getAsInt();
+                }
+                return 1;
+            }
+            return 1;
+        }
+        return -1;
+    }
+
+    private static boolean isLimitedResponseExhausted(CustomDefinitions.CustomScriptDefinition script) {
+        int limit = getLimitedResponseLimit(script);
+        if (limit < 0) return false;
+        String id = script.id();
+        int count = limitedResponseCount.getOrDefault(id, 0);
+        if (count >= limit) return true;
+        limitedResponseCount.put(id, count + 1);
+        return false;
+    }
+
+    public static void tryExecuteActions(
+        CustomDefinitions.CustomScriptDefinition script,
+        JsonElement thenActions,
+        ServerLevel level,
+        BlockPos pos,
+        Entity entity,
+        boolean isCustomScript
+    ) {
+        if (isLimitedResponseExhausted(script)) return;
+        if (containsWaitOrDelay(thenActions)) {
+            JsonArray array = thenActions.isJsonArray() ? thenActions.getAsJsonArray() : null;
+            if (array != null && !array.isEmpty()) {
+                UUID queueId = UUID.randomUUID();
+                pendingActionQueues.put(queueId, new PendingActionQueue(array, level, pos, entity, script, isCustomScript));
+            }
+        } else {
+            executeActions(thenActions, level, pos, entity, isCustomScript);
+        }
+    }
+
+    private static boolean containsWaitOrDelay(JsonElement elem) {
+        if (elem == null || elem.isJsonNull()) return false;
+        if (elem.isJsonArray()) {
+            for (JsonElement e : elem.getAsJsonArray()) {
+                if (e.isJsonObject()) {
+                    JsonObject obj = e.getAsJsonObject();
+                    if (obj.has("wait") || obj.has("delay")) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public static boolean checkConditions(JsonObject ifObj, BlockState state,ServerLevel level,
-                                                                                    BlockPos pos,Entity entity) {
+                                                                                     BlockPos pos,Entity entity) {
         if (ifObj.has("timeCycles") && ifObj.get("timeCycles").isJsonObject()) {
             JsonObject tc = ifObj.getAsJsonObject("timeCycles");
             if (tc.has("now") && "isNewDay".equalsIgnoreCase(tc.get("now").getAsString())) {
@@ -353,9 +893,20 @@ public class ScriptEngine {
             if (expectedLit != actualLit) return false;
         }
 
-        if (ifObj.has("item") && entity instanceof ServerPlayer player) {
+        if (ifObj.has("item") && entity instanceof LivingEntity living) {
             JsonElement itemElem = ifObj.get("item");
-            String heldItemId = BuiltInRegistries.ITEM.getKey(player.getMainHandItem().getItem()).toString();
+
+            ItemStack handItem;
+            if (itemElem.isJsonObject() && itemElem.getAsJsonObject().has("hand")) {
+                String hand = itemElem.getAsJsonObject().get("hand").getAsString().toLowerCase();
+                handItem = "off".equalsIgnoreCase(hand) || "offhand".equalsIgnoreCase(hand)
+                    ? living.getOffhandItem()
+                    : living.getMainHandItem();
+            } else {
+                handItem = living.getMainHandItem();
+            }
+
+            String heldItemId = BuiltInRegistries.ITEM.getKey(handItem.getItem()).toString();
 
             if (itemElem.isJsonObject()) {
                 JsonObject itemObj = itemElem.getAsJsonObject();
@@ -381,15 +932,6 @@ public class ScriptEngine {
             }
         }
 
-        if (ifObj.has("weather")) {
-            String expectedWeather = ifObj.get("weather").getAsString();
-            boolean isRaining = level.isRaining();
-            boolean isThundering = level.isThundering();
-
-            if ("clear".equalsIgnoreCase(expectedWeather) && (isRaining || isThundering)) return false;
-            if ("rain".equalsIgnoreCase(expectedWeather) && (!isRaining || isThundering)) return false;
-            if ("thunder".equalsIgnoreCase(expectedWeather) && !isThundering) return false;
-        }
 
         if (ifObj.has("time_check") && ifObj.get("time_check").isJsonObject()) {
             JsonObject timeObj = ifObj.getAsJsonObject("time_check");
@@ -397,11 +939,44 @@ public class ScriptEngine {
             if (timeObj.has("ago") && timeObj.has("time")) {
                 String unit = timeObj.get("ago").getAsString();
                 long requiredTime = timeObj.get("time").getAsLong();
-                long requiredTicks = "second".equalsIgnoreCase(unit) ? requiredTime * 20 : requiredTime;
-                if (level.isRaining() && rainStartTick != -1) {
-                    long currentRainDuration = level.getGameTime() - rainStartTick;
-                    if (currentRainDuration < requiredTicks) return false;
-                } else return false;
+                long requiredTicks;
+                if ("second".equalsIgnoreCase(unit) || "seconds".equalsIgnoreCase(unit)||"sec".equalsIgnoreCase(unit)) {
+                    requiredTicks = requiredTime * 20;
+                } else if ("tick".equalsIgnoreCase(unit) || "ticks".equalsIgnoreCase(unit)) {
+                    requiredTicks = requiredTime;
+                } else {
+                    requiredTicks = requiredTime;
+                }
+            }
+        }
+
+        if (ifObj.has("keyPress")) {
+            JsonElement keyPressElem = ifObj.get("keyPress");
+            if (entity == null) return false;
+
+            if (keyPressElem.isJsonArray()) {
+                boolean anyPressed = false;
+                for (JsonElement elem : keyPressElem.getAsJsonArray()) {
+                    String keyName = KeyPressTracker.normalizeKey(elem.getAsString());
+                    if (KeyPressTracker.isKeyPressed(entity, keyName)) {
+                        anyPressed = true;
+                        break;
+                    }
+                }
+                if (!anyPressed) return false;
+            } else if (keyPressElem.isJsonObject()) {
+                JsonObject kpObj = keyPressElem.getAsJsonObject();
+                if (kpObj.has("==")) {
+                    String keyName = KeyPressTracker.normalizeKey(kpObj.get("==").getAsString());
+                    if (!KeyPressTracker.isKeyPressed(entity, keyName)) return false;
+                }
+                if (kpObj.has("!=")) {
+                    String keyName = KeyPressTracker.normalizeKey(kpObj.get("!=").getAsString());
+                    if (KeyPressTracker.isKeyPressed(entity, keyName)) return false;
+                }
+            } else {
+                String keyName = KeyPressTracker.normalizeKey(keyPressElem.getAsString());
+                if (!KeyPressTracker.isKeyPressed(entity, keyName)) return false;
             }
         }
 
@@ -410,7 +985,7 @@ public class ScriptEngine {
                 String key = entry.getKey();
                 if (key.equalsIgnoreCase("block") || key.equalsIgnoreCase("who") || key.equalsIgnoreCase("If") ||
                     key.equalsIgnoreCase("timeCycles") || key.equalsIgnoreCase("query") ||
-                    key.equalsIgnoreCase("lit")) continue;
+                    key.equalsIgnoreCase("lit") || key.equalsIgnoreCase("keyPress")) continue;
 
                 Property<?> property = state.getBlock().getStateDefinition().getProperty(key);
                 if (property != null) {
@@ -576,7 +1151,8 @@ public class ScriptEngine {
         }
     }
 
-    private static String getTimeCycleVariableKey(CustomDefinitions.CustomScriptDefinition script, JsonObject ifObj) {
+    private static String getTimeCycleVariableKey(CustomDefinitions.CustomScriptDefinition script,
+                                                                                                     JsonObject ifObj) {
         String identity = script.id() == null || script.id().isBlank()
             ? ifObj + "|" + script.thenActions()
             : script.id();
@@ -585,29 +1161,33 @@ public class ScriptEngine {
     }
 
     public static void executeActions(JsonElement thenElement, ServerLevel level, BlockPos pos) {
-        executeActions(thenElement, level, pos, null);
+        executeActions(thenElement, level, pos, null, false);
     }
 
-    public static void executeActions(JsonElement thenElement, ServerLevel level, BlockPos pos, Entity entity) {
+    public static void executeActions(JsonElement thenElement,ServerLevel level,BlockPos pos,Entity entity){
+        executeActions(thenElement, level, pos, entity, false);
+    }
+
+    public static void executeActions(JsonElement thenElement,ServerLevel level,BlockPos pos,Entity entity, boolean isCustomScript){
         if (thenElement == null) return;
 
         if (thenElement.isJsonArray()) {
             JsonArray array = thenElement.getAsJsonArray();
             for (JsonElement elem : array) {
-                if (elem.isJsonObject()) executeSingleAction(elem.getAsJsonObject(), level, pos, entity);
+                if (elem.isJsonObject()) executSingleAction(elem.getAsJsonObject(), level, pos, entity, isCustomScript);
             }
         } else if (thenElement.isJsonObject()) {
-            executeSingleAction(thenElement.getAsJsonObject(), level, pos, entity);
+            executSingleAction(thenElement.getAsJsonObject(), level, pos, entity, isCustomScript);
         }
     }
 
-    private static void executeSingleAction(JsonObject thenObj, ServerLevel level, BlockPos pos, Entity entity) {
+    private static void executSingleAction(JsonObject thenObj,ServerLevel level,BlockPos pos,Entity entity, boolean isCustomScript){
         JsonObject ifPart = null;
         if (thenObj.has("If") && thenObj.get("If").isJsonObject()) ifPart = thenObj.getAsJsonObject("If");
 
         if (ifPart != null && thenObj.has("Then")) {
             if (checkNestedCondition(ifPart, level, pos, entity)) {
-                executeActions(thenObj.get("Then"), level, pos, entity);
+                executeActions(thenObj.get("Then"), level, pos, entity, isCustomScript);
             }
             return;
         }
@@ -623,10 +1203,18 @@ public class ScriptEngine {
 
                 if (caseIf != null && caseItem.has("Then")) {
                     if (checkNestedCondition(caseIf, level, pos, entity)) {
-                        executeActions(caseItem.get("Then"), level, pos, entity);
+                        executeActions(caseItem.get("Then"), level, pos, entity, isCustomScript);
                         break;
                     }
                 }
+            }
+        }
+
+        // Custom script restrictions — block dangerous actions
+        if (isCustomScript) {
+            if (thenObj.has("command")) {
+                LOGGER.warn("RadLink: Custom scripts cannot execute commands");
+                return;
             }
         }
 
@@ -682,7 +1270,20 @@ public class ScriptEngine {
             }
         }
 
-        if (thenObj.has("run")) executeActions(thenObj.get("run"), level, pos, entity);
+        if (thenObj.has("set") && thenObj.get("set").isJsonObject()) {
+            JsonObject setObj = thenObj.getAsJsonObject("set");
+            Map<String, Object> vars = Radlink.loadWorldVariables();
+            for (Map.Entry<String, JsonElement> entry : setObj.entrySet()) {
+                String varName = resolveVarName(entry.getKey(), level, pos, entity);
+                double value = parseValueOrVar(entry.getValue(), level, pos, entity);
+                vars.put(varName, value);
+            }
+            if (!setObj.entrySet().isEmpty()) {
+                Radlink.saveWorldVariables(vars);
+            }
+        }
+
+        if (thenObj.has("run")) executeActions(thenObj.get("run"), level, pos, entity, isCustomScript);
 
         if (thenObj.has("command")) {
             String commandText = thenObj.get("command").getAsString();
@@ -731,18 +1332,18 @@ public class ScriptEngine {
 
         if (thenObj.has("say")) {
             JsonElement sayElement = thenObj.get("say");
-            String rawText = null;
+            JsonElement textElement = null;
             if (sayElement.isJsonObject()) {
                 JsonObject sayObj = sayElement.getAsJsonObject();
-                if (sayObj.has("text") && sayObj.get("text").isJsonPrimitive()) {
-                    rawText = sayObj.get("text").getAsString();
-                }
-            } else if (sayElement.isJsonPrimitive() && sayElement.getAsJsonPrimitive().isString()) {
-                rawText = sayElement.getAsString();
+                if (sayObj.has("text")) textElement = sayObj.get("text");
+            } else if (sayElement.isJsonPrimitive() && sayElement.getAsJsonPrimitive().isString()
+                || sayElement.isJsonArray()) {
+                textElement = sayElement;
             }
 
-            if (rawText != null) {
-                String formattedText = formatTextWithVariables(rawText, level, pos, entity);
+            if (textElement != null) {
+                String formattedText = TextJoiner.join(textElement,
+                    part -> formatTextWithVariables(part, level, pos, entity));
                 for (ServerPlayer player : level.players()) {
                     player.sendSystemMessage(Component.literal(formattedText));
                 }
@@ -777,12 +1378,37 @@ public class ScriptEngine {
             if (entityType != null && livingEntity.level() instanceof ServerLevel serverLevel) {
                 int count = summonObj.has("count") ? summonObj.get("count").getAsInt() : 1;
 
+                String pathString = null;
+                if (summonObj.has("path") && summonObj.get("path").isJsonPrimitive()) {
+                    pathString = summonObj.get("path").getAsString();
+                }
+                float speed = 0.25F;
+                if (summonObj.has("speed") && summonObj.get("speed").isJsonPrimitive()) {
+                    speed = summonObj.get("speed").getAsFloat();
+                }
+                PathMoveQueue.AfterPath afterPath = PathMoveQueue.AfterPath.STOP;
+                if (summonObj.has("after_path") && summonObj.get("after_path").isJsonPrimitive()) {
+                    String afterPathStr = summonObj.get("after_path").getAsString().toLowerCase();
+                    if ("wander".equals(afterPathStr)) {
+                        afterPath = PathMoveQueue.AfterPath.WANDER;
+                    } else if ("loop".equals(afterPathStr)) {
+                        afterPath = PathMoveQueue.AfterPath.LOOP;
+                    }
+                }
+
                 for (int i = 0; i < count; i++) {
                     Entity spawned = entityType.create(serverLevel);
                     if (spawned != null) {
                         spawned.moveTo(livingEntity.getX(), livingEntity.getY(), livingEntity.getZ(),
                                                     livingEntity.getYRot(),livingEntity.getXRot());
                         serverLevel.addFreshEntity(spawned);
+
+                        if (pathString != null && !pathString.isEmpty()) {
+                            List<Vec3> path = parsePathToPositions(spawned, pathString);
+                            if (!path.isEmpty()) {
+                                PathMoveQueue.add(spawned, path, speed, afterPath);
+                            }
+                        }
                     }
                 }
             }
@@ -841,21 +1467,70 @@ public class ScriptEngine {
             String formattedText = formatTextWithVariables(rawText, level, pos, entity);
             for (ServerPlayer player : level.players()) player.sendSystemMessage(Component.literal(formattedText));
         }
+
+        if (thenObj.has("grant_privilege") && thenObj.get("grant_privilege").isJsonObject()) {
+            JsonObject privObj = thenObj.getAsJsonObject("grant_privilege");
+            String privilege = privObj.has("privilege") ? privObj.get("privilege").getAsString() : "";
+            String target = privObj.has("target") ? privObj.get("target").getAsString() : "";
+
+            if (!privilege.isEmpty() && !target.isEmpty()) {
+                ServerPlayer targetPlayer = findPlayer(level, target);
+                if (targetPlayer != null) {
+                    PlayerPrivilegeHandler.grantPrivilege(targetPlayer.getUUID(), privilege);
+                    for (ServerPlayer p : level.players()) {
+                        p.sendSystemMessage(Component.literal(
+                            "[RadLink] Игроку " + targetPlayer.getName().getString()+" выдана привилегия: "+privilege));
+                    }
+                }
+            }
+        }
+
+        if (thenObj.has("revoke_privilege") && thenObj.get("revoke_privilege").isJsonObject()) {
+            JsonObject privObj = thenObj.getAsJsonObject("revoke_privilege");
+            String privilege = privObj.has("privilege") ? privObj.get("privilege").getAsString() : "";
+            String target = privObj.has("target") ? privObj.get("target").getAsString() : "";
+
+            if (!privilege.isEmpty() && !target.isEmpty()) {
+                ServerPlayer targetPlayer = findPlayer(level, target);
+                if (targetPlayer != null) {
+                    PlayerPrivilegeHandler.revokePrivilege(targetPlayer.getUUID(), privilege);
+                    for (ServerPlayer p : level.players()) {
+                        p.sendSystemMessage(Component.literal(
+                            "[RadLink] У игрока "+targetPlayer.getName().getString()+" снята привилегия: " +privilege));
+                    }
+                }
+            }
+        }
+
     }
 
-    private static void executeTeleportAction(JsonObject tpObj,ServerLevel level,BlockPos basePos,Entity entity) {
+    private static void executeTeleportAction(JsonObject tpObj,ServerLevel level,
+                                                                            BlockPos basePos,Entity entity) {
         if (entity == null || level == null) return;
 
+        ServerLevel entityLevel = entity.level() instanceof ServerLevel serverLevel ? serverLevel : level;
         final double backX = entity.getX();
         final double backY = entity.getY();
         final double backZ = entity.getZ();
         final float backYaw = entity.getYRot();
         final float backPitch = entity.getXRot();
-        final ResourceKey<Level> backDimension = level.dimension();
+        final ResourceKey<Level> backDimension = entityLevel.dimension();
         final java.util.UUID entityUUID = entity.getUUID();
         double tpX = backX;
         double tpY = backY;
         double tpZ = backZ;
+        ServerLevel targetLevel = entityLevel;
+
+        if (tpObj.has("dimension")) {
+            JsonElement dimensionElement = tpObj.get("dimension");
+            if (!dimensionElement.isJsonPrimitive() || !dimensionElement.getAsJsonPrimitive().isString()) return;
+
+            ResourceKey<Level> targetDimension = resolveDimensionKey(dimensionElement.getAsString());
+            if (targetDimension == null) return;
+
+            targetLevel = entityLevel.getServer().getLevel(targetDimension);
+            if (targetLevel == null) return;
+        }
 
         String modeType = "teleport";
         int returnDelayTicks = 0;
@@ -896,8 +1571,26 @@ public class ScriptEngine {
         if (shouldReturn) WorldTickHandler.scheduleReturn(entityUUID,backDimension,
                                                                   backX,backY,backZ,backYaw,backPitch,returnDelayTicks);
 
-       if (entity instanceof ServerPlayer player)player.teleportTo(level,tpX,tpY,tpZ,entity.getYRot(),entity.getXRot());
-       else entity.teleportTo(tpX, tpY, tpZ);
+       if (entity instanceof ServerPlayer player) {
+           player.teleportTo(targetLevel,tpX,tpY,tpZ,entity.getYRot(),entity.getXRot());
+       } else {
+           Entity teleportedEntity = entity;
+           if (entity.level() != targetLevel) teleportedEntity = entity.changeDimension(targetLevel);
+           if (teleportedEntity != null) teleportedEntity.teleportTo(tpX, tpY, tpZ);
+       }
+    }
+
+    private static ResourceKey<Level> resolveDimensionKey(String dimension) {
+        String normalized = dimension.trim().toLowerCase(Locale.ROOT);
+        return switch (normalized) {
+            case "overworld" -> Level.OVERWORLD;
+            case "nether" -> Level.NETHER;
+            case "end" -> Level.END;
+            default -> {
+                ResourceLocation location = ResourceLocation.tryParse(normalized);
+                yield location == null ? null : ResourceKey.create(Registries.DIMENSION, location);
+            }
+        };
     }
 
     private static double parseStructuredCoordinate(JsonElement elem, double currentVal) {
@@ -919,7 +1612,8 @@ public class ScriptEngine {
         }
     }
 
-    private static void executeSetBlockAction(JsonObject setObj,ServerLevel level,BlockPos basePos,Entity entity) {
+    private static void executeSetBlockAction(JsonObject setObj,ServerLevel level,
+                                                                            BlockPos basePos,Entity entity) {
         String modeType = "set_block";
         BlockPos originPos = (entity != null) ? entity.blockPosition() : basePos;
         BlockPos pos1 = originPos;
@@ -1048,6 +1742,13 @@ public class ScriptEngine {
         if (elem.isJsonPrimitive()) {
             String val = elem.getAsString();
             if ("~".equals(val)) return baseVal;
+            if (val.startsWith("~")) {
+                try {
+                    return baseVal + Integer.parseInt(val.substring(1));
+                } catch (NumberFormatException e) {
+                    return baseVal;
+                }
+            }
             try {
                 return Integer.parseInt(val);
             } catch (NumberFormatException e) {
@@ -1106,7 +1807,8 @@ public class ScriptEngine {
         return defaultValue;
     }
 
-    public static boolean checkNestedCondition(JsonObject varCheck,ServerLevel level,BlockPos pos,Entity entity){
+    public static boolean checkNestedCondition(JsonObject varCheck,ServerLevel level,
+                                                                                 BlockPos pos,Entity entity) {
         if (varCheck.has("was_hit")) {
             JsonElement hitCondition = varCheck.get("was_hit");
             if (!hitCondition.isJsonObject()
@@ -1299,7 +2001,8 @@ public class ScriptEngine {
         return evalComparison(evaluatedValue, secondElem, level, pos, entity);
     }
 
-    private static boolean evalComparison(double val, JsonElement rule, ServerLevel level,BlockPos pos,Entity entity) {
+    private static boolean evalComparison(double val,JsonElement rule,ServerLevel level,
+                                                                               BlockPos pos,Entity entity) {
         if (rule.isJsonArray()) {
             double from = Double.NEGATIVE_INFINITY;
             double to = Double.POSITIVE_INFINITY;
@@ -1345,7 +2048,7 @@ public class ScriptEngine {
         return varName;
     }
 
-    private static double parseValueOrVar(JsonElement element, ServerLevel level, BlockPos pos, Entity entity) {
+    private static double parseValueOrVar(JsonElement element,ServerLevel level,BlockPos pos,Entity entity){
         if (element == null) return 0.0;
         if (element.isJsonPrimitive()) {
             String str = element.getAsString();
@@ -1424,6 +2127,45 @@ public class ScriptEngine {
         }.parse();
     }
 
+    public static int parseTimeWithUnit(JsonElement elem) {
+        if (elem == null) return 0;
+        if (elem.isJsonNull()) return 0;
+        if (elem.isJsonPrimitive()) {
+            JsonPrimitive prim = elem.getAsJsonPrimitive();
+            if (prim.isNumber()) {
+                return prim.getAsInt();
+            }
+            String str = prim.getAsString().trim();
+            if (str.isEmpty()) return 0;
+            String lower = str.toLowerCase();
+            double value;
+            try {
+                if (lower.endsWith("s") && !lower.endsWith("ms")) {
+                    value = Double.parseDouble(lower.substring(0, lower.length() - 1).trim());
+                    return (int) Math.round(value * 20);
+                } else if (lower.endsWith("ms")) {
+                    value = Double.parseDouble(lower.substring(0, lower.length() - 2).trim());
+                    return (int) Math.round(value / 50.0);
+                } else if (lower.endsWith("m") && !lower.endsWith("min")) {
+                    value = Double.parseDouble(lower.substring(0, lower.length() - 1).trim());
+                    return (int) Math.round(value * 1200);
+                } else if (lower.endsWith("min")) {
+                    value = Double.parseDouble(lower.substring(0, lower.length() - 3).trim());
+                    return (int) Math.round(value * 1200);
+                } else if (lower.endsWith("t")) {
+                    value = Double.parseDouble(lower.substring(0, lower.length() - 1).trim());
+                    return (int) Math.round(value);
+                } else {
+                    value = Double.parseDouble(str);
+                    return (int) Math.round(value);
+                }
+            } catch (NumberFormatException e) {
+                return 0;
+            }
+        }
+        return 0;
+    }
+
     private static double parseDouble(Object obj) {
         if (obj instanceof Number num) return num.doubleValue();
         if (obj != null) {
@@ -1431,5 +2173,189 @@ public class ScriptEngine {
             } catch (NumberFormatException ignored) {}
         }
         return 0.0;
+    }
+
+    private static ServerPlayer findPlayer(ServerLevel level, String name) {
+        if (name == null || name.isEmpty()) return null;
+        for (ServerPlayer player : level.getServer().getPlayerList().getPlayers()) {
+            if (player.getName().getString().equalsIgnoreCase(name)
+                || player.getUUID().toString().equals(name)) {
+                return player;
+            }
+        }
+        return null;
+    }
+
+    public static class PathMoveQueue {
+        private static final List<PathMoveData> queue = new java.util.ArrayList<>();
+
+        public enum AfterPath {
+            STOP,
+            WANDER,
+            LOOP
+        }
+
+        public static class PathMoveData {
+            Entity entity;
+            List<Vec3> path;
+            float speed;
+            int currentIndex;
+            boolean navigating;
+            AfterPath afterPath;
+
+            PathMoveData(Entity entity, List<Vec3> path, float speed, AfterPath afterPath) {
+                this.entity = entity;
+                this.path = path;
+                this.speed = speed;
+                this.currentIndex = 0;
+                this.navigating = false;
+                this.afterPath = afterPath;
+            }
+        }
+
+        public static void add(Entity entity, List<Vec3> path, float speed, AfterPath afterPath) {
+            queue.add(new PathMoveData(entity, path, speed, afterPath));
+        }
+
+        public static void tick() {
+            for (int i = queue.size() - 1; i >= 0; i--) {
+                PathMoveData data = queue.get(i);
+
+                if (data.entity.isAlive() == false) {
+                    queue.remove(i);
+                    continue;
+                }
+
+                if (data.path.isEmpty()) {
+                    queue.remove(i);
+                    continue;
+                }
+
+                if (data.currentIndex >= data.path.size()) {
+                    if (data.afterPath == AfterPath.LOOP) {
+                        data.currentIndex = 0;
+                        data.navigating = false;
+                        if (data.entity instanceof Mob mob) {
+                            PathNavigation navigation = mob.getNavigation();
+                            if (navigation != null) {
+                                Vec3 target = data.path.get(0);
+                                navigation.moveTo(target.x(), target.y(), target.z(), data.speed);
+                                data.navigating = true;
+                            }
+                        }
+                    } else if (data.afterPath == AfterPath.WANDER) {
+                        if (data.entity instanceof Mob mob) {
+                            mob.setNoAi(false);
+                        }
+                        queue.remove(i);
+                    } else {
+                        if (data.entity instanceof Mob mob) {
+                            mob.getNavigation().stop();
+                            mob.setNoAi(true);
+                        }
+                        queue.remove(i);
+                    }
+                    continue;
+                }
+
+                if (data.entity instanceof Mob mob) {
+                    PathNavigation navigation = mob.getNavigation();
+                    if (navigation != null) {
+                        if (navigation.isDone()) {
+                            data.currentIndex++;
+                            data.navigating = false;
+                            if (data.currentIndex >= data.path.size()) {
+                                if (data.afterPath == AfterPath.LOOP) {
+                                    data.currentIndex = 0;
+                                    data.navigating = false;
+                                    Vec3 target = data.path.get(0);
+                                    navigation.moveTo(target.x(), target.y(), target.z(), data.speed);
+                                    data.navigating = true;
+                                } else if (data.afterPath == AfterPath.WANDER) {
+                                    mob.setNoAi(false);
+                                    queue.remove(i);
+                                } else {
+                                    navigation.stop();
+                                    mob.setNoAi(true);
+                                    queue.remove(i);
+                                }
+                                continue;
+                            }
+                        }
+                        if (!data.navigating) {
+                            Vec3 target = data.path.get(data.currentIndex);
+                            navigation.moveTo(target.x(), target.y(), target.z(), data.speed);
+                            data.navigating = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<Vec3> parsePathToPositions(Entity entity, String pathString) {
+        List<Vec3> positions = new java.util.ArrayList<>();
+
+        if (pathString == null || pathString.isEmpty()) {
+            return positions;
+        }
+
+        String cleaned = pathString.replace("\"", "").replace("'", "").replace(" ", "");
+
+        int currentX = entity.blockPosition().getX();
+        int currentY = entity.blockPosition().getY();
+        int currentZ = entity.blockPosition().getZ();
+
+        int i = 0;
+        while (i < cleaned.length()) {
+            int repeatCount = 1;
+            int j = i;
+
+            while (j < cleaned.length() && Character.isDigit(cleaned.charAt(j))) {
+                j++;
+            }
+
+            if (j < cleaned.length() && cleaned.charAt(j) == 'x') {
+                String numStr = cleaned.substring(i, j);
+                try {
+                    repeatCount = Integer.parseInt(numStr);
+                } catch (NumberFormatException e) {
+                    repeatCount = 1;
+                }
+                i = j + 1;
+            } else {
+                i = j;
+            }
+
+            if (i < cleaned.length()) {
+                char c = cleaned.charAt(i);
+                int stepX = 0;
+                int stepY = 0;
+                int stepZ = 0;
+
+                switch (Character.toLowerCase(c)) {
+                    case 'l' -> stepX = -1;
+                    case 'r' -> stepX = 1;
+                    case 'u' -> stepY = 1;
+                    case 'd' -> stepY = -1;
+                    case 'f' -> stepZ = -1;
+                    case 'b' -> stepZ = 1;
+                }
+
+                if (stepX != 0 || stepY != 0 || stepZ != 0) {
+                    for (int k = 0; k < repeatCount; k++) {
+                        currentX += stepX;
+                        currentY += stepY;
+                        currentZ += stepZ;
+                        positions.add(new Vec3(currentX + 0.5, currentY, currentZ + 0.5));
+                    }
+                    i++;
+                } else {
+                    i++;
+                }
+            }
+        }
+
+        return positions;
     }
 }

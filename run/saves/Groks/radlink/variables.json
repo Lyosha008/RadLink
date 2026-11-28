@@ -1,6 +1,12 @@
 {
+  "Author_mod": "Lyosha008",
   "global_atmosphere": 202.0,
   "global_last_day": 27.0,
+  "global_money": 300.0,
+  "global_level": 0.0,
+  "global_life": 30.0,
+  "global_sell_return": 100.0,
+  "global_wave_revard": 3.0,
   "entity_disease_progress_380df991-f603-344c-a090-369bad2a924a": 21.0,
   "entity_chance_disease_380df991-f603-344c-a090-369bad2a924a": 0.25,
   "has_arm_380df991-f603-344c-a090-369bad2a924a": 1.0,

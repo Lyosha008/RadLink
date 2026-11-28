@@ -1,6 +1,7 @@
 package org.Lyosha008.radlink;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.world.flag.FeatureFlags;
@@ -40,12 +41,21 @@ public final class RadlinkClient {
         Minecraft minecraft = Minecraft.getInstance();
         minecraft.reloadResourcePacks().whenComplete((ignored, error) ->
             minecraft.execute(() -> {
+                ClientMenuHandler.reloadCustomGuis();
+                InGameOverlay.reloadCustomGuis();
+                if (minecraft.screen instanceof TitleScreen titleScreen) {
+                    titleScreen.resize(
+                        minecraft,
+                        minecraft.getWindow().getGuiScaledWidth(),
+                        minecraft.getWindow().getGuiScaledHeight()
+                    );
+                }
                 if (minecraft.player == null) {
                     return;
                 }
                 if (error == null) {
                     minecraft.player.displayClientMessage(
-                        Component.literal("[RadLink] Клиентские ресурсы перезагружены."),
+                        Component.literal("[RadLink] Клиентские ресурсы и пользовательские GUI перезагружены."),
                         false
                     );
                 } else {

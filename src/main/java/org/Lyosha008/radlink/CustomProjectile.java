@@ -25,6 +25,7 @@ public class CustomProjectile extends Snowball {
         super.onHitBlock(hitResult);
     }
 
+    @SuppressWarnings("deprecation")
     private void executeHitScript(BlockPos pos, Entity entity) {
         if (!(level() instanceof ServerLevel serverLevel)) return;
 

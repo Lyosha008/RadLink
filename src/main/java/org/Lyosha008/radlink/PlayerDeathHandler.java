@@ -7,10 +7,7 @@ import net.minecraftforge.fml.common.Mod;
 
 @Mod.EventBusSubscriber(modid = Radlink.MOD_ID, bus = Mod.EventBusSubscriber.Bus.FORGE)
 public class PlayerDeathHandler {
-    @SubscribeEvent
-    public static void onPlayerDeath(LivingDeathEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) {
-            ScriptEngine.processDeathEvents(player, event.getSource());
-        }
+    @SubscribeEvent public static void onPlayerDeath(LivingDeathEvent event) {
+        if (event.getEntity()instanceof ServerPlayer player){ScriptEngine.processDeathEvents(player,event.getSource());}
     }
 }

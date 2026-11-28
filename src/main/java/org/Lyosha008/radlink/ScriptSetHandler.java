@@ -11,6 +11,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 
+@SuppressWarnings("deprecation")
 public class ScriptSetHandler {
 
     public static void processSetAction(JsonArray setArray, ServerLevel level, BlockPos basePos, Entity entity) {

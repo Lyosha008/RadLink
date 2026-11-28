@@ -27,6 +27,8 @@ public final class CustomDefinitions {
     }.getType();
     private static final Type MOB_TYPE = new TypeToken<List<CustomMobDefinition>>() {
     }.getType();
+    private static final Type SCRIPT_TYPE = new TypeToken<List<CustomScriptDefinition>>() {
+    }.getType();
 
     private CustomDefinitions() {
     }
@@ -37,19 +39,85 @@ public final class CustomDefinitions {
         @SerializedName("if") JsonObject ifCondition,
         @SerializedName("then") JsonElement thenActions
     ) {
-        public boolean isSuper() {
-            if (ifCondition == null) return false;
-            if (ifCondition.has("super") && ifCondition.get("super").getAsBoolean()) {
-                return true;
+        public int getSuperLevel() {
+            if (ifCondition == null) return 0;
+            if (!ifCondition.has("super")) return 0;
+            JsonElement superElem = ifCondition.get("super");
+            if (superElem.isJsonPrimitive()) {
+                com.google.gson.JsonPrimitive prim = superElem.getAsJsonPrimitive();
+                if (prim.isBoolean() && prim.getAsBoolean()) {
+                    return 1;
+                }
+                if (prim.isNumber()) {
+                    try {
+                        int level = prim.getAsInt();
+                        if (level >= 1 && level <= 3) {
+                            return level;
+                        }
+                    } catch (NumberFormatException e) {
+                        // ignore invalid numbers
+                    }
+                }
+                if (prim.isString()) {
+                    String val = prim.getAsString().trim();
+                    if ("True".equalsIgnoreCase(val)) {
+                        return 2;
+                    }
+                    if ("Ultimate".equalsIgnoreCase(val)) {
+                        return 3;
+                    }
+                    // Try parsing string as a number
+                    try {
+                        int level = Integer.parseInt(val);
+                        if (level >= 1 && level <= 3) {
+                            return level;
+                        }
+                    } catch (NumberFormatException e) {
+                        // ignore
+                    }
+                }
             }
-            return false;
+            return 0;
+        }
+
+        public boolean isSuper() {
+            return getSuperLevel() > 0;
         }
     }
 
     public static List<CustomScriptDefinition> loadScripts(Path worldRoot) {
-        Type type = new TypeToken<List<CustomScriptDefinition>>() {
-        }.getType();
-        return readList(resolveWorldFile(worldRoot, "global.json"), type);
+        return readList(resolveWorldFile(worldRoot, "global.json"), SCRIPT_TYPE);
+    }
+
+    public static List<CustomScriptDefinition> loadCustomScripts(Path worldRoot) {
+        if (worldRoot == null) {
+            return new ArrayList<>();
+        }
+        Path customDir = worldRoot.resolve("custom");
+        if (Files.notExists(customDir) || !Files.isDirectory(customDir)) {
+            return new ArrayList<>();
+        }
+        List<CustomScriptDefinition> allScripts = new ArrayList<>();
+        try (java.util.stream.Stream<Path> paths = Files.list(customDir)) {
+            List<Path> jsonFiles = paths
+                .filter(p -> p.toString().endsWith(".json"))
+                .filter(Files::isRegularFile)
+                .sorted()
+                .collect(java.util.stream.Collectors.toList());
+            for (Path jsonFile : jsonFiles) {
+                try {
+                    List<CustomScriptDefinition> scripts = readList(jsonFile, SCRIPT_TYPE);
+                    allScripts.addAll(scripts);
+                } catch (Exception e) {
+                    org.apache.logging.log4j.LogManager.getLogger()
+                        .warn("RadLink: Failed to load custom script file: " + jsonFile.getFileName());
+                }
+            }
+        } catch (IOException e) {
+            org.apache.logging.log4j.LogManager.getLogger()
+                .warn("RadLink: Failed to list custom scripts directory: " + customDir, e);
+        }
+        return allScripts;
     }
 
     public static List<CustomItemDefinition> loadItems(Path worldRoot) {
@@ -216,7 +284,15 @@ public final class CustomDefinitions {
         @SerializedName("item_type") String itemType,
         int nutrition,
         Float saturation,
-        @SerializedName("eat_duration") Integer eatDuration) {
+        @SerializedName("eat_duration") JsonElement eatDuration,
+        @SerializedName("tool_tier") String toolTier,
+        @SerializedName("tool_speed") Float toolSpeed,
+        @SerializedName("tool_attack_damage") Float toolAttackDamage,
+        @SerializedName("hoe_block") String hoeBlock,
+        @SerializedName("hoe_replacement") String hoeReplacement) {
+        public int maxStackSizeOrDefault() {
+            return maxStackSize > 0 ? maxStackSize : 64;
+        }
     }
 
     public record CustomBlockDefinition(
@@ -375,7 +451,15 @@ public final class CustomDefinitions {
         public float detectionRange = 16.0F;
         @SerializedName("trigger_cooldown_ticks")
         public int triggerCooldownTicks = 20;
+        @SerializedName("intelligence")
+        public float intelligence = 0.0F;
+        @SerializedName("animation_speed")
+        public float animationSpeed = 1.0F;
+        @SerializedName("drop_table")
+        public JsonArray dropTable;
         public JsonObject trigger;
+        @SerializedName("if")
+        public JsonObject ifCondition;
         @SerializedName("then")
         public JsonElement thenActions;
 

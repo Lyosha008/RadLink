@@ -86,10 +86,11 @@ public final class CustomMobModel extends EntityModel<CustomMob> {
     public void setupAnim(CustomMob entity, float limbSwing, float limbSwingAmount, float ageInTicks,
                           float netHeadYaw, float headPitch) {
         root.getAllParts().forEach(ModelPart::resetPose);
+        float speed = entity.getDefinition() != null ? entity.getDefinition().animationSpeed : 1.0F;
         float walkWeight = Mth.clamp(limbSwingAmount, 0.0F, 1.0F);
-        applyAnimation("idle", ageInTicks, 1.0F - walkWeight);
-        applyAnimation("walk", ageInTicks, walkWeight);
-        float attackTime = entity.getAttackAnimationElapsed();
+        applyAnimation("idle", ageInTicks * speed, 1.0F - walkWeight);
+        applyAnimation("walk", ageInTicks * speed, walkWeight);
+        float attackTime = entity.getAttackAnimationElapsed() * speed;
         CustomDefinitions.MobAnimationDefinition attack = animations.animations == null
             ? null : animations.animations.get("attack");
         if (attack != null && attackTime >= 0.0F && attackTime < attack.lengthTicks) {

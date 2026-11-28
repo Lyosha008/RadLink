@@ -38,7 +38,6 @@ public final class CustomSpawnEggItem extends ForgeSpawnEggItem {
 
     @Override
     public Component getName(ItemStack stack) {
-        String displayName = mobName == null || mobName.isBlank() ? "Custom Mob" : mobName;
-        return Component.literal(displayName + " Spawn Egg");
+        return super.getName(stack);
     }
 }

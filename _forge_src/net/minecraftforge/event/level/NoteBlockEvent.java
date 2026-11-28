@@ -54,7 +54,7 @@ public class NoteBlockEvent extends BlockEvent
         return noteId;
     }
 
-    /**
+    ScriptE*
      * Set Note and Octave for this event.<br>
      * If octave is Octave.HIGH, note may only be Note.F_SHARP
      * @param note the Note

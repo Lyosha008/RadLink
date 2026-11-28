@@ -1,9 +1,12 @@
 package org.Lyosha008.radlink;
 
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.Connection;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Player;
 import net.minecraftforge.network.*;
-
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -58,22 +61,58 @@ public final class RadlinkNetwork {
             .decoder(ContentResult.ClientResourceReload::decode)
             .consumerMainThread((message, context) -> RadlinkClient.reloadResources())
             .add();
+        CHANNEL.messageBuilder(KeyPressMessage.class, 7, NetworkDirection.PLAY_TO_SERVER)
+            .encoder(KeyPressMessage::encode)
+            .decoder(KeyPressMessage::decode)
+            .consumerMainThread(KeyPressTracker::handleKeyPress)
+            .add();
+        CHANNEL.messageBuilder(GuiOpenMessage.class, 8, NetworkDirection.PLAY_TO_SERVER)
+            .encoder(GuiOpenMessage::encode)
+            .decoder(GuiOpenMessage::decode)
+            .consumerMainThread(GuiOpenTriggerHandler::handleMessage)
+            .add();
     }
 
-    static void send(Object message, net.minecraft.network.Connection connection) {
-        CHANNEL.send(message, connection);
-    }
+    static void send(Object message, Connection connection) { CHANNEL.send(message, connection); }
 
-    static void sendClientResourceReload(net.minecraft.server.level.ServerPlayer player) {
+    static void sendClientResourceReload(ServerPlayer player) {
         CHANNEL.send(new ContentResult.ClientResourceReload(), PacketDistributor.PLAYER.with(player));
+    }
+
+    public static void sendKeyPressToServer(String key, boolean pressed) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return;
+        CHANNEL.send(new KeyPressMessage(mc.player.getUUID(), key, pressed), PacketDistributor.SERVER.noArg());
+    }
+
+    public static void sendGuiOpenToServer() {
+        CHANNEL.send(new GuiOpenMessage(), PacketDistributor.SERVER.noArg());
+    }
+
+    public record KeyPressMessage(UUID playerUUID, String key, boolean pressed) {
+        private static void encode(KeyPressMessage message, FriendlyByteBuf buffer) {
+            writeUuid(buffer, message.playerUUID);
+            buffer.writeUtf(message.key, 32);
+            buffer.writeBoolean(message.pressed);
+        }
+        private static KeyPressMessage decode(FriendlyByteBuf buffer) {
+            UUID playerUUID = readUuid(buffer);
+            String key = buffer.readUtf(32);
+            boolean pressed = buffer.readBoolean();
+            return new KeyPressMessage(playerUUID, key, pressed);
+        }
+    }
+
+    public record GuiOpenMessage() {
+        private static void encode(GuiOpenMessage message, FriendlyByteBuf buffer) {}
+
+        private static GuiOpenMessage decode(FriendlyByteBuf buffer) { return new GuiOpenMessage(); }
     }
 
     public record FileEntry(String path, long size, String sha256) {}
 
     public record ContentOffer(UUID transferId, String contentHash, long totalSize, List<FileEntry> files) {
-        public ContentOffer {
-            files = List.copyOf(files);
-        }
+        public ContentOffer {files = List.copyOf(files);}
 
         private static void encode(ContentOffer message, FriendlyByteBuf buffer) {
             writeUuid(buffer, message.transferId);
@@ -144,9 +183,7 @@ public final class RadlinkNetwork {
             writeUuid(buffer, message.transferId);
         }
 
-        private static ContentComplete decode(FriendlyByteBuf buffer) {
-            return new ContentComplete(readUuid(buffer));
-        }
+        private static ContentComplete decode(FriendlyByteBuf buffer) { return new ContentComplete(readUuid(buffer)); }
     }
 
     public record ContentFailure(UUID transferId, String reason) {
@@ -165,9 +202,7 @@ public final class RadlinkNetwork {
             writeUuid(buffer, message.transferId);
         }
 
-        private static ContentRequest decode(FriendlyByteBuf buffer) {
-            return new ContentRequest(readUuid(buffer));
-        }
+        private static ContentRequest decode(FriendlyByteBuf buffer) { return new ContentRequest(readUuid(buffer)); }
     }
 
     public record ContentResult(UUID transferId, boolean restartRequired, String error) {
@@ -180,9 +215,7 @@ public final class RadlinkNetwork {
         public record ClientResourceReload() {
             private static void encode(ClientResourceReload message, FriendlyByteBuf buffer) {}
 
-            private static ClientResourceReload decode(FriendlyByteBuf buffer) {
-                return new ClientResourceReload();
-            }
+            private static ClientResourceReload decode(FriendlyByteBuf buffer) { return new ClientResourceReload(); }
         }
 
         private static ContentResult decode(FriendlyByteBuf buffer) {
@@ -195,7 +228,5 @@ public final class RadlinkNetwork {
         buffer.writeLong(value.getLeastSignificantBits());
     }
 
-    private static UUID readUuid(FriendlyByteBuf buffer) {
-        return new UUID(buffer.readLong(), buffer.readLong());
-    }
+    private static UUID readUuid(FriendlyByteBuf buffer) { return new UUID(buffer.readLong(), buffer.readLong()); }
 }

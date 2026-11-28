@@ -65,6 +65,7 @@ public final class RadlinkConfigScreen extends Screen {
             RadlinkClient.refreshCreativeTab();
         }
         minecraft.setScreen(parent);
+        RadlinkClient.reloadResources();
     }
 
     @Override

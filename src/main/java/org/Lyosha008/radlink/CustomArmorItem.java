@@ -24,7 +24,7 @@ public class CustomArmorItem extends ArmorItem {
     }
 
     @Override
-    public Component getName(ItemStack stack) {return Component.translatable("item." + Radlink.MOD_ID + "." + id);}
+    public Component getName(ItemStack stack) {return Component.translatable(Radlink.itemTranslationKey(id));}
 
     @Override
     public void appendHoverText(ItemStack stack, Level level, List<Component> tooltip, TooltipFlag flag) {

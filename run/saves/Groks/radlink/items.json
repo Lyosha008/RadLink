@@ -26,25 +26,15 @@
     },
     "then": [
       {
-        "set": {
-          "has_right_arm": 3.0
-        }
+        "wait": "2s"
       },
       {
-        "explosion": {
-          "radius": 5.0,
-          "fire": true
+        "summon": {
+          "type": "zombie",
+          "path": "frfrfrfrfrfru4xR",
+          "speed": 1,
+          "after_path": "stop"
         }
-      },
-      {
-        "run":[
-          {
-            "command": "title @s title {\"text\":\"Атака!\",\"color\":\"red\"}"
-          },
-          {
-            "command": "give @s minecraft:diamond 1"
-          }
-        ]
       }
     ]
   },
@@ -71,6 +61,7 @@
           },
           {
             "tp": {
+              "dimension": "end",
               "mode": [
                 {
                   "mode_type": "revive_teleport",

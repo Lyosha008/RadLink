@@ -3,6 +3,7 @@ package org.Lyosha008.radlink;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.StringArgumentType;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.EntityArgument;
@@ -43,7 +44,7 @@ public class CustomCommandRegistry {
                                     return;
                                 }
                                 ScriptEngine.resetCaches();
-                                WeatherTracker.reset();
+                                PlayerPrivilegeHandler.loadPrivileges();
                                 for (ServerPlayer player : server.getPlayerList().getPlayers()) {
                                     RadlinkNetwork.sendClientResourceReload(player);
                                 }
@@ -59,7 +60,154 @@ public class CustomCommandRegistry {
                         return 1;
                     })
                 )
+                .then(Commands.literal("privilege")
+                    .then(Commands.literal("grant")
+                        .then(Commands.argument("player", EntityArgument.player())
+                            .then(Commands.argument("privilege", StringArgumentType.greedyString())
+                                .executes(context -> {
+                                    ServerPlayer target = EntityArgument.getPlayer(context, "player");
+                                    String privilege = StringArgumentType.getString(context, "privilege");
+                                    PlayerPrivilegeHandler.grantPrivilege(target.getUUID(), privilege);
+                                    context.getSource().sendSuccess(
+                                        () -> Component.literal("[RadLink] Игроку " + target.getName().getString() +
+                                                                               " выдана привилегия: " + privilege), true
+                                    );
+                                    if ("stealth".equalsIgnoreCase(privilege)) {
+                                        applyStealthTeam(context.getSource().getServer(), target, true);
+                                    }
+                                    if ("hidden".equalsIgnoreCase(privilege)) {
+                                        applyHiddenScoreboard(context.getSource().getServer(), target, true);
+                                    }
+                                    return 1;
+                                })
+                            )
+                        )
+                    )
+                    .then(Commands.literal("revoke")
+                        .then(Commands.argument("player", EntityArgument.player())
+                            .then(Commands.argument("privilege", StringArgumentType.greedyString())
+                                .executes(context -> {
+                                    ServerPlayer target = EntityArgument.getPlayer(context, "player");
+                                    String privilege = StringArgumentType.getString(context, "privilege");
+                                    PlayerPrivilegeHandler.revokePrivilege(target.getUUID(), privilege);
+                                    context.getSource().sendSuccess(
+                                        () -> Component.literal("[RadLink] У игрока " + target.getName().getString() +
+                                                                                 " снята привилегия: " + privilege),true
+                                    );
+                                    if ("stealth".equalsIgnoreCase(privilege)) {
+                                        applyStealthTeam(context.getSource().getServer(), target, false);
+                                    }
+                                    if ("hidden".equalsIgnoreCase(privilege)) {
+                                        applyHiddenScoreboard(context.getSource().getServer(), target, false);
+                                    }
+                                    return 1;
+                                })
+                            )
+                        )
+                    )
+                    .then(Commands.literal("list")
+                        .then(Commands.argument("player", EntityArgument.player())
+                            .executes(context -> {
+                                ServerPlayer target = EntityArgument.getPlayer(context, "player");
+                                var privs = PlayerPrivilegeHandler.getPrivileges(target.getUUID());
+                                String privList = privs.isEmpty() ? "нет привилегий" : String.join(", ", privs);
+                                context.getSource().sendSuccess(
+                                    () -> Component.literal("[RadLink] Привилегии игрока " +
+                                                                   target.getName().getString() + ": " + privList), true
+                                );
+                                return 1;
+                            })
+                        )
+                    )
+                    .then(Commands.literal("clear")
+                        .then(Commands.argument("player", EntityArgument.player())
+                            .executes(context -> {
+                                ServerPlayer target = EntityArgument.getPlayer(context, "player");
+                                PlayerPrivilegeHandler.clearPrivileges(target.getUUID());
+                                // Remove stealth and hidden effects
+                                applyStealthTeam(context.getSource().getServer(), target, false);
+                                applyHiddenScoreboard(context.getSource().getServer(), target, false);
+                                context.getSource().sendSuccess(
+                                    () -> Component.literal("[RadLink] Все привилегии игрока " +
+                                                                           target.getName().getString() + " сняты"), true
+                                );
+                                return 1;
+                            })
+                        )
+                    )
+                )
         );
+    }
+
+    /**
+     * Applies or removes the stealth team for a player to hide join/quit messages.
+     */
+    static void applyStealthTeam(MinecraftServer server, ServerPlayer player, boolean add) {
+        if (server == null) return;
+        String teamName = "radlink_stealth_" + player.getUUID().toString().replace("-", "");
+        if (add) {
+            server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withPermission(4),
+                "/team add " + teamName + " -n " + player.getName().getString()
+            );
+            server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withPermission(4),
+                "/team option " + teamName + " nameTagVisibility never"
+            );
+            server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withPermission(4),
+                "/team option " + teamName + " deathMessageVisibility never"
+            );
+            server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withPermission(4),
+                "/team option " + teamName + " seeFriendlyInvisibles false"
+            );
+            server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withPermission(4),
+                "/team join " + teamName + " " + player.getName().getString()
+            );
+        } else {
+            server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withPermission(4),
+                "/team leave " + teamName + " " + player.getName().getString()
+            );
+            server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withPermission(4),
+                "/team remove " + teamName
+            );
+        }
+    }
+
+    /**
+     * Hides a player from the tab list using a collapsed scoreboard objective.
+     * Minecraft's scoreboard collapse feature hides players with a score on the objective from the tab.
+     */
+    static void applyHiddenScoreboard(MinecraftServer server, ServerPlayer player, boolean hide) {
+        if (server == null) return;
+        String objectiveName = "radlink_hidden";
+        if (hide) {
+            // Create a hidden scoreboard objective if it doesn't exist
+            server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withPermission(4),
+                "/scoreboard objectives add " + objectiveName + " dummy"
+            );
+            // Set the objective to collapse (hide) in tab list
+            server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withPermission(4),
+                "/scoreboard objectives modify " + objectiveName + " display list hidden"
+            );
+            // Set the player's score to 1 to hide them
+            server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withPermission(4),
+                "/scoreboard players set " + player.getName().getString() + " " + objectiveName + " 1"
+            );
+        } else {
+            // Remove the player's score to make them visible again
+            server.getCommands().performPrefixedCommand(
+                server.createCommandSourceStack().withPermission(4),
+                "/scoreboard players reset " + player.getName().getString() + " " + objectiveName
+            );
+        }
     }
 
     static void registerCustomCommands(CommandDispatcher<CommandSourceStack> dispatcher) {
@@ -115,7 +263,14 @@ public class CustomCommandRegistry {
             if (actionObject.has("type")
                 && "chat_message".equalsIgnoreCase(actionObject.get("type").getAsString())
                 && actionObject.has("say")) {
-                source.sendSuccess(() -> Component.literal(actionObject.get("say").getAsString()), false);
+                String message = TextJoiner.join(actionObject.get("say"),
+                    part -> ScriptEngine.formatTextWithVariables(
+                        part,
+                        source.getLevel(),
+                        BlockPos.containing(source.getPosition()),
+                        entity
+                    ));
+                source.sendSuccess(() -> Component.literal(message), false);
                 return;
             }
         }

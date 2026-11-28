@@ -20,7 +20,7 @@ public class CustomHorseArmorItem extends HorseArmorItem {
         this.lore = lore;
     }
 
-    @Override public Component getName(ItemStack stack) {return Component.translatable("item."+Radlink.MOD_ID +"."+id);}
+    @Override public Component getName(ItemStack stack) {return Component.translatable(Radlink.itemTranslationKey(id));}
 
     @Override
     public void appendHoverText(ItemStack stack, Level level, List<Component> tooltip, TooltipFlag flag) {
@@ -29,7 +29,10 @@ public class CustomHorseArmorItem extends HorseArmorItem {
 
     private static ResourceLocation resolveTexture(String id, String texture) {
         if (texture == null || texture.isBlank()) {
-            return new ResourceLocation(Radlink.MOD_ID,"textures/entity/horse/armor/" + id + ".png");
+            ResourceLocation itemId = id != null && id.contains(":")
+                ? ResourceLocation.tryParse(id)
+                : new ResourceLocation(Radlink.MOD_ID, id);
+            return new ResourceLocation(itemId.getNamespace(), "textures/entity/horse/armor/" + itemId.getPath() + ".png");
         }
 
         ResourceLocation location = new ResourceLocation(
