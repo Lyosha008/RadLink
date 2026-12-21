@@ -1,9 +1,0 @@
-Manifest-Version: 1.0
-Specification-Title: radlink
-Specification-Vendor: Lyosha008
-Specification-Version: 1
-Implementation-Title: radlink
-Implementation-Version: 1.1
-Implementation-Vendor: Lyosha008
-Implementation-Timestamp: 2026-09-27T14:21:39+0300
-

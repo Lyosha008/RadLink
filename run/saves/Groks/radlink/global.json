@@ -335,5 +335,33 @@
     "then": [
       { "say": { "text": "${player} opened an anvil." } }
     ]
+  },
+  {
+    "id": "coal_fuel_generator",
+    "if": {
+      "who": "entity",
+      "entity": {
+        "==": "item",
+        "item": "minecraft:coal"
+      },
+      "block": {
+        "==": "radlink:solid_fuel_generator",
+        "coordinates_1": ["~", "~-1", "~"]
+      },
+      "query": { "${block.current_energy}": { "!=": "${block.energy_capacity}" } }
+    },
+    "then": [
+      {
+        "add_energy": {
+          "amount": 100,
+          "block": "radlink:solid_fuel_generator",
+          "coordinates": ["~", "~-1", "~"]
+        },
+        "remove_item": {
+          "item": "minecraft:coal",
+          "amount": 1
+        }
+      }
+    ]
   }
 ]

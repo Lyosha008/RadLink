@@ -1,0 +1,83 @@
+plugins {
+    id 'fabric-loom' version '1.8.12'
+}
+
+def targetMinecraftVersion = rootProject.findProperty('targetMinecraftVersion') ?: rootProject.findProperty('minecraft_version')
+def targetFabricApiVersion = targetMinecraftVersion == '1.20.1' ? '0.92.2+1.20.1' : rootProject.findProperty('fabric_version')
+
+base {
+    archivesName = "${mod_id}-fabric-${targetMinecraftVersion}"
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${targetMinecraftVersion}"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${fabric_loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${targetFabricApiVersion}"
+    include modApi('teamreborn:energy:3.0.0') {
+        exclude(group: 'net.fabricmc.fabric-api')
+    }
+    implementation project(':common')
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+}
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+}
+
+repositories {
+    maven { url = 'https://modmaven.dev/' }
+}
+
+loom {
+    mods {
+        radlink {
+            sourceSet sourceSets.main
+        }
+    }
+    runs {
+        client {
+            client()
+            setConfigName('RadLink Fabric Client')
+            ideConfigGenerated(true)
+            runDir('../run')
+        }
+        server {
+            server()
+            setConfigName('RadLink Fabric Server')
+            ideConfigGenerated(true)
+            runDir('../run')
+        }
+    }
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    from project(':common').sourceSets.main.resources
+    def packFormat = targetMinecraftVersion == '1.20.1' ? 15 : 18
+    inputs.properties([
+        mod_id: mod_id,
+        mod_name: mod_name,
+        mod_version: mod_version,
+        minecraft_version: targetMinecraftVersion,
+        fabric_api_version: targetFabricApiVersion,
+        fabric_loader_version: fabric_loader_version,
+        pack_format: packFormat
+    ])
+    filesMatching('fabric.mod.json') {
+        expand(
+            mod_id: mod_id,
+            mod_name: mod_name,
+            mod_version: mod_version,
+            minecraft_version: targetMinecraftVersion,
+            fabric_api_version: targetFabricApiVersion,
+            fabric_loader_version: fabric_loader_version
+        )
+    }
+    filesMatching('pack.mcmeta') {
+        expand(pack_format: packFormat)
+    }
+}
+
+tasks.named('jar', Jar).configure {
+    from project(':common').sourceSets.main.output.classesDirs
+}

@@ -1,0 +1,67 @@
+plugins {
+    id 'idea'
+    id 'java'
+    id 'org.spongepowered.gradle.vanilla' version '0.2.1-SNAPSHOT'
+}
+
+def targetMinecraftVersion = rootProject.findProperty('targetMinecraftVersion') ?: rootProject.findProperty('minecraft_version')
+
+base {
+    archivesName = "${mod_name}-common-${targetMinecraftVersion}"
+}
+
+minecraft {
+    version(targetMinecraftVersion)
+}
+
+sourceSets {
+    main {
+        java {
+            include 'org/Lyosha008/radlink/BlockRadiusSelector.java'
+            include 'org/Lyosha008/radlink/BlockbenchModelImporter.java'
+            include 'org/Lyosha008/radlink/ClientTextResolver.java'
+            include 'org/Lyosha008/radlink/ClientMenuHandler.java'
+            include 'org/Lyosha008/radlink/CustomDefinitions.java'
+            include 'org/Lyosha008/radlink/CustomMob.java'
+            include 'org/Lyosha008/radlink/CustomMobEffect.java'
+            include 'org/Lyosha008/radlink/CustomMobModel.java'
+            include 'org/Lyosha008/radlink/CustomMobPlatform.java'
+            include 'org/Lyosha008/radlink/MobPathController.java'
+            include 'org/Lyosha008/radlink/MathExpression.java'
+            include 'org/Lyosha008/radlink/LoreParser.java'
+            include 'org/Lyosha008/radlink/CraftingRecipeDefinitions.java'
+            include 'org/Lyosha008/radlink/EnergyTriggerTransitions.java'
+            include 'org/Lyosha008/radlink/EnergyType.java'
+            include 'org/Lyosha008/radlink/RadlinkEnergyStorage.java'
+            include 'org/Lyosha008/radlink/EntityRadiusSelector.java'
+            include 'org/Lyosha008/radlink/RadlinkCommon.java'
+            include 'org/Lyosha008/radlink/KeyPressTracker.java'
+            include 'org/Lyosha008/radlink/PlayerTextPlaceholders.java'
+            include 'org/Lyosha008/radlink/RadlinkConfigValidator.java'
+            include 'org/Lyosha008/radlink/ScriptEngine.java'
+            include 'org/Lyosha008/radlink/ScriptCalculation.java'
+            include 'org/Lyosha008/radlink/ScriptForLoop.java'
+            include 'org/Lyosha008/radlink/ScriptFunctionExpander.java'
+            include 'org/Lyosha008/radlink/ScriptLoopControl.java'
+            include 'org/Lyosha008/radlink/ScriptRuntimeServices.java'
+            include 'org/Lyosha008/radlink/ScriptWaitState.java'
+            include 'org/Lyosha008/radlink/TeleportScheduler.java'
+            include 'org/Lyosha008/radlink/ScriptWhileLoop.java'
+            include 'org/Lyosha008/radlink/TextJoiner.java'
+            include 'org/Lyosha008/radlink/VariableKeyResolver.java'
+            include 'org/Lyosha008/radlink/VelocityVector.java'
+        }
+        resources {
+            exclude 'META-INF/mods.toml'
+            exclude 'assets/**/lang/**'
+        }
+    }
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    def packFormat = targetMinecraftVersion == '1.20.1' ? 15 : 18
+    inputs.property('pack_format', packFormat)
+    filesMatching('pack.mcmeta') {
+        expand(pack_format: packFormat)
+    }
+}

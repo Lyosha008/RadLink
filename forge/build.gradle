@@ -1,0 +1,114 @@
+plugins {
+    id 'net.minecraftforge.gradle' version '[6.0.16,6.2)'
+    id 'com.github.breadmoirai.github-release' version '2.4.1'
+}
+
+def targetMinecraftVersion = rootProject.findProperty('targetMinecraftVersion') ?: rootProject.findProperty('minecraft_version')
+def targetForgeVersion = targetMinecraftVersion == '1.20.1' ? '47.2.20' : rootProject.findProperty('forge_version')
+def targetMinecraftVersionRange = targetMinecraftVersion == '1.20.1' ? '[1.20.1,1.20.2)' : rootProject.findProperty('minecraft_version_range')
+def targetForgeVersionRange = targetMinecraftVersion == '1.20.1' ? '[47,)' : rootProject.findProperty('forge_version_range')
+def targetLoaderVersionRange = targetMinecraftVersion == '1.20.1' ? '[47,)' : rootProject.findProperty('loader_version_range')
+
+base {
+    archivesName = "${mod_id}-forge-${targetMinecraftVersion}"
+}
+
+githubRelease {
+    token project.findProperty('githubToken') ?: System.getenv('GITHUB_TOKEN') ?: ''
+    owner 'Lyosha008'
+    repo 'RadLink'
+    tagName "v${mod_version}"
+    targetCommitish 'main'
+    releaseName "RadLink v${mod_version}"
+    body "Release version ${mod_version} of RadLink."
+    releaseAssets tasks.jar
+}
+
+minecraft {
+    mappings channel: mapping_channel, version: targetMinecraftVersion
+    copyIdeResources = true
+
+    runs {
+        configureEach {
+            workingDirectory rootProject.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'debug'
+
+            mods {
+                "${mod_id}" {
+                    source sourceSets.main
+                }
+            }
+        }
+
+        client {}
+        server { args '--nogui' }
+
+        data {
+            workingDirectory rootProject.file('run-data')
+            args '--mod', mod_id, '--all', '--output', rootProject.file('src/generated/resources/'),
+                '--existing', rootProject.file('common/src/main/resources/')
+        }
+    }
+}
+
+sourceSets.main.java {
+    srcDir project(':common').file('src/main/java')
+    exclude 'org/Lyosha008/radlink/forge/RadlinkForgeBootstrap.java'
+    if (targetMinecraftVersion == '1.20.1') {
+        File legacyNetworkSource = project(':common').file('src/main/java/org/Lyosha008/radlink/RadlinkNetwork.java')
+        exclude { sourceFile -> sourceFile.file.absolutePath == legacyNetworkSource.absolutePath }
+        File modernConnectionSource = project(':common').file('src/main/java/org/Lyosha008/radlink/ForgeConnectionAccess.java')
+        exclude { sourceFile -> sourceFile.file.absolutePath == modernConnectionSource.absolutePath }
+    } else {
+        File modernNetworkSource = project.file('src/main/java/org/Lyosha008/radlink/RadlinkNetwork.java')
+        exclude { sourceFile -> sourceFile.file.absolutePath == modernNetworkSource.absolutePath }
+        File legacyConnectionSource = project.file('src/main/java/org/Lyosha008/radlink/ForgeConnectionAccess.java')
+        exclude { sourceFile -> sourceFile.file.absolutePath == legacyConnectionSource.absolutePath }
+    }
+}
+
+sourceSets.main.resources.srcDir 'src/generated/resources'
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${targetMinecraftVersion}-${targetForgeVersion}"
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+}
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    from(project(':common').sourceSets.main.resources) {
+        exclude 'META-INF/mods.toml'
+    }
+    def packFormat = targetMinecraftVersion == '1.20.1' ? 15 : 18
+    def replaceProperties = [
+        minecraft_version      : targetMinecraftVersion,
+        minecraft_version_range: targetMinecraftVersionRange,
+        forge_version          : targetForgeVersion,
+        forge_version_range    : targetForgeVersionRange,
+        loader_version_range   : targetLoaderVersionRange,
+        mod_id                 : mod_id,
+        mod_name               : mod_name,
+        mod_license            : mod_license,
+        mod_version            : mod_version,
+        mod_authors            : mod_authors,
+        mod_description        : mod_description,
+        pack_format            : packFormat
+    ]
+
+    inputs.properties replaceProperties
+    filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+        expand replaceProperties + [project: project]
+    }
+}
+
+tasks.named('jar', Jar).configure {
+    finalizedBy 'reobfJar'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs += ['-Xlint:deprecation']
+}

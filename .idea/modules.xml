@@ -2,9 +2,15 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/modules/org.RadLink.radlink.main.iml" filepath="$PROJECT_DIR$/.idea/modules/org.RadLink.radlink.main.iml" />
-      <module fileurl="file://$PROJECT_DIR$/.idea/modules/org.RadLink.radlink.test.iml" filepath="$PROJECT_DIR$/.idea/modules/org.RadLink.radlink.test.iml" />
       <module fileurl="file://$PROJECT_DIR$/.idea/modules/radlink.iml" filepath="$PROJECT_DIR$/.idea/modules/radlink.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/common/radlink.common.main.iml" filepath="$PROJECT_DIR$/.idea/modules/common/radlink.common.main.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/common/radlink.common.test.iml" filepath="$PROJECT_DIR$/.idea/modules/common/radlink.common.test.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/fabric/radlink.fabric.main.iml" filepath="$PROJECT_DIR$/.idea/modules/fabric/radlink.fabric.main.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/fabric/radlink.fabric.test.iml" filepath="$PROJECT_DIR$/.idea/modules/fabric/radlink.fabric.test.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/forge/radlink.forge.main.iml" filepath="$PROJECT_DIR$/.idea/modules/forge/radlink.forge.main.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/forge/radlink.forge.test.iml" filepath="$PROJECT_DIR$/.idea/modules/forge/radlink.forge.test.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/neoforge/radlink.neoforge.main.iml" filepath="$PROJECT_DIR$/.idea/modules/neoforge/radlink.neoforge.main.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/modules/neoforge/radlink.neoforge.test.iml" filepath="$PROJECT_DIR$/.idea/modules/neoforge/radlink.neoforge.test.iml" />
     </modules>
   </component>
 </project>

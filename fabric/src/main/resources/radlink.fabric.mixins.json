@@ -1,0 +1,28 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "org.Lyosha008.radlink.fabric.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "mixins": [
+    "BlockItemMixin",
+    "CustomSnowballMixin",
+    "FarmlandBlockMixin",
+    "FishingHookMixin",
+    "ItemEntityMixin",
+    "LivingEntityMixin",
+    "MobGoalSelectorAccessor",
+    "PlayerMixin",
+    "ResultSlotMixin",
+    "SnowballMixin"
+  ],
+  "client": [
+    "ScreenAccessor",
+    "FabricTitleScreenMixin",
+    "KeyboardMixin",
+    "MouseHandlerMixin",
+    "RadlinkResourcePackMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

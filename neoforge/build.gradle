@@ -1,0 +1,81 @@
+plugins {
+    id 'net.neoforged.gradle.userdev' version '7.0.41' apply false
+}
+
+def targetMinecraftVersion = rootProject.findProperty('targetMinecraftVersion') ?: rootProject.findProperty('minecraft_version')
+def targetNeoForgeVersion = neoforge_version
+
+sourceSets.main.java {
+    exclude 'org/Lyosha008/radlink/neoforge/RadlinkNeoForgeLegacyBootstrap.java'
+}
+apply plugin: 'net.neoforged.gradle.userdev'
+runs {
+    configureEach {
+        modSource project.sourceSets.main
+        modSource project(':common').sourceSets.main
+    }
+    client {}
+    server {
+        programArgument '--nogui'
+    }
+}
+
+base {
+    archivesName = "${mod_id}-neoforge-${targetMinecraftVersion}"
+}
+
+dependencies {
+    implementation "net.neoforged:neoforge:${targetNeoForgeVersion}"
+    implementation project(':common')
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+}
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+}
+
+project(':common').tasks.named('jar', Jar).configure {
+    manifest {
+        attributes(
+            'FMLModType': 'GAMELIBRARY',
+            'Automatic-Module-Name': 'org.Lyosha008.radlink.common'
+        )
+    }
+}
+
+tasks.named('jar', Jar).configure {
+    from project(':common').sourceSets.main.output
+    exclude 'META-INF/mods.toml'
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    exclude 'META-INF/mods.toml'
+    inputs.properties([
+        mod_id: mod_id,
+        mod_name: mod_name,
+        mod_version: mod_version,
+        mod_license: mod_license,
+        mod_authors: mod_authors,
+        mod_description: mod_description,
+        minecraft_version_range: minecraft_version_range,
+        neoforge_version_range: neoforge_version_range,
+        neoforge_loader_version_range: neoforge_loader_version_range,
+        forge_version_range: forge_version_range,
+        loader_version_range: loader_version_range
+    ])
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(
+            mod_id: mod_id,
+            mod_name: mod_name,
+            mod_version: mod_version,
+            mod_license: mod_license,
+            mod_authors: mod_authors,
+            mod_description: mod_description,
+            minecraft_version_range: minecraft_version_range,
+            neoforge_version_range: neoforge_version_range,
+            neoforge_loader_version_range: neoforge_loader_version_range,
+            forge_version_range: forge_version_range,
+            loader_version_range: loader_version_range
+        )
+    }
+}

@@ -10,31 +10,83 @@
     "eat_duration": 10,
     "then": [
       {
-        "say": { "text": "Item used!" }
+        "calculate": {
+          "expression": "abs(-5) + sign(-10) + signum(10)",
+          "store": "answer"
+        }
+      },
+      {
+        "say": "${answer}"
       }
     ]
   },
   {
-    "id": "test_item",
-    "name": "test_item",
+    "id": "Zoombie",
     "maxStackSize": 1,
-    "trigger": "right_click",
+    "trigger": "right_click_block",
     "if": {
-      "calc": {
-        "expression": "${global_atmosphere} / 2", ">=": 100
+      "block": {
+        "==": "minecraft:bone_block",
+        "get": [
+          "coordinates"
+        ]
       }
     },
     "then": [
       {
-        "wait": "2s"
-      },
-      {
         "summon": {
-          "type": "zombie",
-          "path": "frfrfrfrfrfru4xR",
-          "speed": 1,
+          "type": [
+            {
+              "entity": "radlink:zoombie",
+              "nbt": [
+                {
+                  "isBaby": true
+                }
+              ]
+            }
+          ],
+          "path": "6xFd25xL",
+          "speed": 0.65,
           "after_path": "stop"
         }
+      }
+    ]
+  },
+  {
+    "id": "Wooden Chicken",
+    "name": "Wooden Chicken Summoner",
+    "maxStackSize": 1,
+    "trigger": "right_click_block",
+    "if": {
+      "block": {
+        "==": "minecraft:bone_block",
+        "get": [
+          "coordinates"
+        ]
+      }
+    },
+    "then": [
+      {
+        "If": {
+          "entity": {
+            "on": "coordinates",
+            "type": { "!=": "radlink:wooden_chicken" },
+            "relCoordinates": [
+              {
+                "x": { "~": "0" },
+                "y": { "~": "1" },
+                "z": { "~": "0" }
+              }
+            ]
+          }
+        },
+        "Then": [
+          {
+            "summon": {
+              "type": "radlink:wooden_chicken"
+            }
+          }
+        ]
       }
     ]
   },

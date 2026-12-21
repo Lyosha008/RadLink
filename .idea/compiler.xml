@@ -5,9 +5,17 @@
   </component>
   <component name="JavacSettings">
     <option name="ADDITIONAL_OPTIONS_OVERRIDE">
+      <module name="org.Lyosha008.radlink.radlink.main" options="-Xlint:deprecation" />
+      <module name="org.Lyosha008.radlink.radlink.test" options="-Xlint:deprecation" />
       <module name="org.RadLink.radlink" options="-Xlint:deprecation" />
       <module name="org.RadLink.radlink.main" options="-Xlint:deprecation" />
       <module name="org.RadLink.radlink.test" options="-Xlint:deprecation" />
+      <module name="radlink.fabric" options="-AoutRefMapFile=C:\Users\koten\IdeaProjects\RadLink\fabric\build\classes\java\main\radlink-fabric-1.20.2-refmap.json -AdefaultObfuscationEnv=named:intermediary -Aquiet=true -AoutMapFileNamedIntermediary=C:\Users\koten\IdeaProjects\RadLink\fabric\build\loom-cache\mixin-map-loom.mappings.1_20_2.layered+hash.2198-v2.main.tiny -AinMapFileNamedIntermediary=C:\Users\koten\.gradle\caches\fabric-loom\1.20.2\loom.mappings.1_20_2.layered+hash.2198-v2\mappings.tiny" />
+      <module name="radlink.fabric.main" options="-AoutRefMapFile=C:\Users\koten\IdeaProjects\RadLink\fabric\build\classes\java\main\radlink-fabric-1.20.2-refmap.json -AdefaultObfuscationEnv=named:intermediary -Aquiet=true -AoutMapFileNamedIntermediary=C:\Users\koten\IdeaProjects\RadLink\fabric\build\loom-cache\mixin-map-loom.mappings.1_20_2.layered+hash.2198-v2.main.tiny -AinMapFileNamedIntermediary=C:\Users\koten\.gradle\caches\fabric-loom\1.20.2\loom.mappings.1_20_2.layered+hash.2198-v2\mappings.tiny" />
+      <module name="radlink.fabric.test" options="-AoutRefMapFile=C:\Users\koten\IdeaProjects\RadLink\fabric\build\classes\java\test\test-radlink-fabric-1.20.2-refmap.json -AdefaultObfuscationEnv=named:intermediary -Aquiet=true -AoutMapFileNamedIntermediary=C:\Users\koten\IdeaProjects\RadLink\fabric\build\loom-cache\mixin-map-loom.mappings.1_20_2.layered+hash.2198-v2.test.tiny -AinMapFileNamedIntermediary=C:\Users\koten\.gradle\caches\fabric-loom\1.20.2\loom.mappings.1_20_2.layered+hash.2198-v2\mappings.tiny" />
+      <module name="radlink.forge" options="-Xlint:deprecation" />
+      <module name="radlink.forge.main" options="-Xlint:deprecation" />
+      <module name="radlink.forge.test" options="-Xlint:deprecation" />
     </option>
   </component>
 </project>

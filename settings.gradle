@@ -2,14 +2,51 @@ pluginManagement {
     repositories {
         gradlePluginPortal()
         maven {
+            name = 'Fabric'
+            url = 'https://maven.fabricmc.net/'
+        }
+        maven {
+            name = 'NeoForge'
+            url = 'https://maven.neoforged.net/releases/'
+        }
+        maven {
             name = 'MinecraftForge'
             url = 'https://maven.minecraftforge.net/'
+        }
+        maven {
+            name = 'Sponge Snapshots'
+            url = 'https://repo.spongepowered.org/repository/maven-public/'
         }
     }
 }
 
 plugins {
-    id 'org.gradle.toolchains.foojay-resolver-convention' version '0.7.0'
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
 }
 
+def targetMinecraftVersion = providers.gradleProperty('targetMinecraftVersion')
+    .orElse(providers.gradleProperty('minecraft_version'))
+    .get()
+def targetLoader = providers.gradleProperty('targetLoader').orElse('all').get().toLowerCase(Locale.ROOT)
+
+if (!(targetMinecraftVersion in ['1.20.1', '1.20.2'])) {
+    throw new GradleException("Unsupported Minecraft target: ${targetMinecraftVersion}. Supported targets are 1.20.1 and 1.20.2.")
+}
+if (!(targetLoader in ['all', 'fabric', 'forge', 'neoforge'])) {
+    throw new GradleException("Unsupported loader: ${targetLoader}. Supported loaders are all, fabric, forge, and neoforge.")
+}
+if (targetMinecraftVersion == '1.20.1' && targetLoader == 'neoforge') {
+    throw new GradleException('NeoForge is not a supported target in this project for Minecraft 1.20.1. Use -PtargetLoader=forge instead.')
+}
 rootProject.name = 'radlink'
+
+include('common')
+if (targetLoader == 'all' || targetLoader == 'forge') {
+    include('forge')
+}
+if (targetLoader == 'all' || targetLoader == 'fabric') {
+    include('fabric')
+}
+if (targetMinecraftVersion == '1.20.2' && (targetLoader == 'all' || targetLoader == 'neoforge')) {
+    include('neoforge')
+}

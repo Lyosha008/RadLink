@@ -8,6 +8,29 @@
     "directional": true
   },
   {
+    "id": "solid_fuel_generator",
+    "name": "solid_fuel_generator",
+    "maxStackSize": 64,
+    "hardness": 3.5,
+    "resistance": 6.0,
+    "directional": true,
+    "description": [
+      "${block.current_energy}",
+      " / ",
+      "${block.energy_capacity}"
+    ],
+    "energy": {
+      "type": "FE",
+      "capacity": 12000,
+      "maxReceive": 0,
+      "maxExtract": 500,
+      "initialEnergy": 0,
+      "keepOnBreak": true,
+      "outputSide":["front", "back", "left", "right", "up", "down"],
+      "inputSide": ["front", "back", "left", "right", "up", "down"]
+    }
+  },
+  {
     "id": "cotton",
     "name": "cotton",
     "type": "crop",

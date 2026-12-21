@@ -1,116 +1,53 @@
 plugins {
-    id 'eclipse'
+    id 'base'
     id 'idea'
-    id 'net.minecraftforge.gradle' version '[6.0.16,6.2)'
-    id 'com.modrinth.minotaur' version '2.+'
-    id 'com.github.breadmoirai.github-release' version '2.4.1'
+    id 'eclipse'
+    id 'org.jetbrains.gradle.plugin.idea-ext' version '1.1.8'
 }
 
-modrinth {
-    token = System.getenv("MODRINTH_TOKEN")
-    projectId = "radlink"
-    versionNumber = mod_version
-    versionType = "release"
-    uploadFile = tasks.jar
-    gameVersions = ["1.20.2"]
-    loaders = ["forge"]
-}
-
-githubRelease {
-    token project.findProperty('githubToken') ?: System.getenv("GITHUB_TOKEN") ?: ''
-    owner "Lyosha008"
-    repo "RadLink"
-    tagName "v${mod_version}"
-    targetCommitish "main"
-    releaseName "RadLink v${mod_version}"
-    body "Релиз версии ${mod_version} мода RadLink."
-    releaseAssets tasks.jar
-}
-
-group = mod_group_id
+group = 'org.Lyosha008.radlink'
 version = mod_version
 
-base { archivesName = mod_id }
-java { toolchain.languageVersion = JavaLanguageVersion.of(17) }
+subprojects {
+    apply plugin: 'java'
 
-repositories {
-    maven { url = 'https://bmclapi2.bangbang93.com/maven' }
-    maven { url = 'https://maven.minecraftforge.net/' }
-    mavenCentral()
-}
+    group = rootProject.group
+    version = rootProject.version
+    java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
-minecraft {
-    mappings channel: mapping_channel, version: mapping_version
-    copyIdeResources = true
+    repositories {
+        mavenCentral()
+        maven { url = 'https://maven.minecraftforge.net/' }
+        maven { url = 'https://maven.fabricmc.net/' }
+        maven { url = 'https://maven.neoforged.net/releases/' }
+        maven { url = 'https://libraries.minecraft.net/' }
+        maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+    }
 
-    runs {
-        configureEach {
-            workingDirectory project.file('run')
-            property 'forge.logging.markers', 'REGISTRIES'
-            property 'forge.logging.console.level', 'debug'
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = 17
+    }
 
-            mods {
-                "${mod_id}" {
-                    source sourceSets.main
-                }
-            }
+    tasks.withType(Jar).configureEach {
+        exclude '**/lang/**'
+        from(rootProject.file('LICENSE')) {
+            rename { "${it}_${mod_name}" }
         }
-
-        client {}
-        server {args '--nogui'}
-
-        data {
-            workingDirectory project.file('run-data')
-            args '--mod', mod_id, '--all', '--output', file('src/generated/resources/'), '--existing', file('src/main/resources/')
+        manifest {
+            attributes([
+                'Specification-Title'     : mod_id,
+                'Specification-Vendor'    : mod_authors,
+                'Specification-Version'   : '1',
+                'Implementation-Title'    : project.name,
+                'Implementation-Version'  : project.version,
+                'Implementation-Vendor'   : mod_authors,
+                'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ")
+            ])
         }
     }
 }
 
-sourceSets.main.resources { srcDir 'src/generated/resources' }
-dependencies {minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"}
-
-tasks.named('processResources', ProcessResources).configure {
-    var replaceProperties = [
-            minecraft_version      : minecraft_version,
-            minecraft_version_range: minecraft_version_range,
-            forge_version          : forge_version,
-            forge_version_range    : forge_version_range,
-            loader_version_range   : loader_version_range,
-            mod_id                 : mod_id,
-            mod_name               : mod_name,
-            mod_license            : mod_license,
-            mod_version            : mod_version,
-            mod_authors            : mod_authors,
-            mod_description        : mod_description
-    ]
-
-    inputs.properties replaceProperties
-
-    filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
-        expand replaceProperties + [project: project]
-    }
-}
-
-tasks.named('jar', Jar).configure {
-    from(project.rootDir) {
-        include 'READ_ME.txt'
-    }
-
-    manifest {
-        attributes([
-                "Specification-Title"     : mod_id,
-                "Specification-Vendor"    : mod_authors,
-                "Specification-Version"   : "1",
-                "Implementation-Title"    : project.name,
-                "Implementation-Version"  : project.jar.archiveVersion,
-                "Implementation-Vendor"   : mod_authors,
-                "Implementation-Timestamp": new Date().format("yyyy-MM-dd'T'HH:mm:ssZ")
-        ])
-    }
-    finalizedBy 'reobfJar'
-}
-
-tasks.withType(JavaCompile).configureEach {
-    options.encoding = 'UTF-8'
-    options.compilerArgs += ['-Xlint:deprecation']
+tasks.named('build') {
+    dependsOn subprojects.collect { "${it.path}:build" }
 }
